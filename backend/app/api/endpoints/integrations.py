@@ -11,8 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors import registry
 from app.connectors.base import Connector, EscalationRequest, SiemConnector, SoarConnector
+from app.core import visibility
 from app.core.database import get_db
-from app.core.security import require_role
+from app.core.presence import display_name
+from app.core.security import get_current_user, require_role
 from app.services import ingest, integrations
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -167,7 +169,12 @@ class EscalateBody(BaseModel):
     manual_tags: Optional[List[str]] = None
 
 
-async def _escalate(body: EscalateBody, db: AsyncSession, connector: Optional[SoarConnector] = None) -> Dict[str, Any]:
+async def _escalate(body: EscalateBody, db: AsyncSession, user: Dict[str, Any],
+                    connector: Optional[SoarConnector] = None) -> Dict[str, Any]:
+    # A private import is escalated only by its owner (to anyone else it does not exist)
+    if not visibility.can_see(body.alert_id, user.get("preferred_username")):
+        raise HTTPException(status_code=404, detail="Alert not found")
+    by = {"username": user.get("preferred_username"), "name": display_name(user)}
     agent = body.alert_agent if isinstance(body.alert_agent, str) else (body.alert_agent or {}).get("name", "Unknown Agent")
     node_results = body.event_data.get("node_results") or {}
     request = EscalationRequest(
@@ -176,7 +183,7 @@ async def _escalate(body: EscalateBody, db: AsyncSession, connector: Optional[So
         manual_description=body.manual_description, tags=body.manual_tags or [], force=body.force,
     )
     try:
-        result = await integrations.escalate(db, request, connector)
+        result = await integrations.escalate(db, request, connector, by=by)
     except integrations.AlreadyEscalated as e:
         return {"status": "duplicate", "already_exists": True,
                 **integrations.case_fields(e.case_system, e.case_id, None),
@@ -187,13 +194,14 @@ async def _escalate(body: EscalateBody, db: AsyncSession, connector: Optional[So
         raise HTTPException(status_code=502, detail=f"Escalation failed: {e}")
     system = (connector or integrations.active_soar()).id
     return {"status": "success", "message": result.message,
-            **integrations.case_fields(system, result.case_id, result.case_url)}
+            **integrations.case_fields(system, result.case_id, result.case_url),
+            "escalated_by": by["name"], "escalated_by_user": by["username"], "case_status": "open"}
 
 
 @router.post("/escalate")
-async def escalate_alert(body: EscalateBody, db: AsyncSession = Depends(get_db)):
+async def escalate_alert(body: EscalateBody, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
     """Escalate an alert to the active SOAR."""
-    return await _escalate(body, db)
+    return await _escalate(body, db, user)
 
 
 # Original per-SOAR endpoints, kept for anything still calling them
@@ -201,13 +209,13 @@ legacy_router = APIRouter(prefix="/v1", tags=["integrations"])
 
 
 @legacy_router.post("/flowintel/escalate")
-async def legacy_flowintel_escalate(body: EscalateBody, db: AsyncSession = Depends(get_db)):
-    return await _escalate(body, db, registry.SOAR["flowintel"])
+async def legacy_flowintel_escalate(body: EscalateBody, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return await _escalate(body, db, user, registry.SOAR["flowintel"])
 
 
 @legacy_router.post("/thehive/escalate")
-async def legacy_thehive_escalate(body: EscalateBody, db: AsyncSession = Depends(get_db)):
-    return await _escalate(body, db, registry.SOAR["thehive"])
+async def legacy_thehive_escalate(body: EscalateBody, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return await _escalate(body, db, user, registry.SOAR["thehive"])
 
 
 @legacy_router.get("/flowintel/health")

@@ -75,3 +75,9 @@ Delivery errors are logged by the script in `/var/ossec/logs/integrations.log`:
 
 Wazuh's API (port 55000) is optional: if you also enter its address and credentials
 under **Integrations > Wazuh**, Nightshift shows the manager's health.
+
+The **Wazuh dashboard URL** is optional too: the address analysts open Wazuh at in their browser
+(for example `https://wazuh.example.local`). With it, Alert Details has an **Open in Wazuh**
+button that opens that exact alert in the dashboard's Discover, filtered on its Wazuh alert id. Set **Wazuh dashboard version** too: Discover changed in Wazuh 4.8, and the
+button opens the one your dashboard has. It only works for alerts that dashboard's Wazuh raised:
+an alert imported by hand from another Wazuh is not in it.

@@ -82,7 +82,7 @@ Analysts can investigate any other alert with one click.
 </tr>
 <tr>
 <td width="50%"><img src=".github/assets/ai-providers.png" alt="AI provider settings"><br/><b>Your choice of AI</b><br/>Use a cloud AI provider or run a model on your own hardware. Switch at any time.</td>
-<td width="50%"><img src=".github/assets/login.png" alt="Sign-in page"><br/><b>Secure access</b><br/>Built-in sign-in with roles for SOC managers and L1 to L3 analysts.</td>
+<td width="50%"><img src=".github/assets/login.png" alt="Sign-in page"><br/><b>Secure access</b><br/>Built-in sign-in with roles for administrators, SOC managers, developers and L1 to L3 analysts.</td>
 </tr>
 </table>
 
@@ -129,7 +129,7 @@ previous version is restored automatically.
 - **Encrypted secrets**: API keys and passwords are encrypted in the database and never
   shown again once saved.
 - **Controlled access**: sign-in with roles, automatic lockout after repeated failed
-  attempts, administrative functions for SOC managers only.
+  attempts, administrative functions for administrators only.
 - **Encrypted traffic**: HTTPS everywhere, and each alert source has its own revocable
   access token.
 - **Minimal data sharing**: only public indicators are sent to threat-intelligence

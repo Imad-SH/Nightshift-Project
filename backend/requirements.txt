@@ -20,3 +20,7 @@ fpdf2==2.8.9
 python-jose[cryptography]==3.3.0
 cryptography==46.0.7
 email-validator>=2.0.0
+# Rules mapping: Excel import/export, safe XML parsing, YAML rule formats
+openpyxl==3.1.5
+defusedxml==0.7.1
+PyYAML>=6.0

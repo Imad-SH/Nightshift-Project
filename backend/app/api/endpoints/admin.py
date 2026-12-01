@@ -11,6 +11,23 @@ router = APIRouter()
 # few minutes; access tokens last 5 minutes)
 ACTIVE_SESSION_WINDOW_SECONDS = 10 * 60
 
+# Role names shown in the interface -> Keycloak realm roles. Only Administrator (soc_admin) opens the
+# administrative functions (see app/core/security.py); the others have the analyst functions.
+ROLE_BY_LABEL = {
+    "Administrator": "soc_admin",
+    "SOC Manager": "soc_manager",
+    "Developer": "soc_developer",
+    "L3 SOC Analyst": "soc_analyst_l3",
+    "L2 SOC Analyst": "soc_analyst_l2",
+    "L1 SOC Analyst": "soc_analyst",
+    "Admin": "soc_admin",
+}
+# Replaced when someone's role changes, including the older name-only roles ("SOC Manager"...),
+# which grant nothing
+SOC_ROLES = ["soc_admin", "soc_manager", "soc_developer", "soc_analyst", "soc_analyst_l1", "soc_analyst_l2",
+             "soc_analyst_l3", "SOC Manager", "L1 SOC Analyst", "L2 SOC Analyst", "L3 SOC Analyst"]
+
+
 class UserCreate(BaseModel):
     name: str
     email: EmailStr
@@ -177,15 +194,7 @@ async def add_user(
         
         # 4. Map Role
         # Mapping frontend labels to Keycloak Realm Roles
-        role_map = {
-            "SOC Manager": "soc_admin",
-            "L3 SOC Analyst": "soc_analyst_l3",
-            "L2 SOC Analyst": "soc_analyst_l2",
-            "L1 SOC Analyst": "soc_analyst",
-            "Admin": "soc_admin",
-        }
-        
-        keycloak_role = role_map.get(new_user.role, "soc_analyst")
+        keycloak_role = ROLE_BY_LABEL.get(new_user.role, "soc_analyst")
         
         # Ensure the technical role exists in Keycloak before assigning
         await keycloak_service.ensure_role_exists(keycloak_role)
@@ -208,6 +217,11 @@ async def edit_user(
     """
     Admin-only endpoint to edit an existing SOC Analyst in Keycloak.
     """
+    target_role = ROLE_BY_LABEL.get(update_data.role, "soc_analyst")
+    # An administrator cannot take their own Administrator role away: with no other administrator
+    # left, nobody could manage users and settings any more
+    if user_id == user.get("sub") and target_role != "soc_admin":
+        raise HTTPException(status_code=400, detail="You can't remove your own Administrator role. Ask another administrator to change it.")
     try:
         parts = update_data.name.split(" ", 1)
         first_name = parts[0]
@@ -244,27 +258,17 @@ async def edit_user(
             await keycloak_service.set_user_password(user_id, update_data.password.strip())
             
         # 3. Handle Role Updates
-        role_map = {
-            "SOC Manager": "soc_admin",
-            "L3 SOC Analyst": "soc_analyst_l3",
-            "L2 SOC Analyst": "soc_analyst_l2",
-            "L1 SOC Analyst": "soc_analyst",
-            "Admin": "soc_admin"
-        }
-        target_role = role_map.get(update_data.role, "soc_analyst")
-        
         # Ensure the technical role exists before assigning
         await keycloak_service.ensure_role_exists(target_role)
-        
+
         current_roles = await keycloak_service.get_user_roles(user_id)
-        
+
         # Clean up old SOC roles and assign new one if it changed
         if target_role not in current_roles:
-            soc_roles_to_clean = ["soc_manager", "soc_admin", "soc_analyst", "soc_analyst_l1", "soc_analyst_l2", "soc_analyst_l3"]
-            for r in soc_roles_to_clean:
+            for r in SOC_ROLES:
                 if r in current_roles:
                     await keycloak_service.remove_realm_role(user_id, r)
-                
+
             await keycloak_service.assign_realm_role(user_id, target_role)
             
         return {
@@ -322,7 +326,7 @@ async def get_login_activity(
 async def get_user_audit(
     user_id: str,
     max_events: int = 20,
-    user: Dict[str, Any] = Depends(require_role("soc_manager"))
+    user: Dict[str, Any] = Depends(require_role("soc_admin"))
 ):
     """
     Admin-only endpoint to fetch a specific user's login and administrative audit logs from Keycloak.

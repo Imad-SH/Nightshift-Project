@@ -14,7 +14,8 @@ import {
     X,
     Tag,
     AlignLeft,
-    Shield
+    Shield,
+    Users
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { cn } from './DashboardLayout';
@@ -26,6 +27,8 @@ import { useSocAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { apiBase } from '../config';
 import { soarInfo } from '../soar';
+import { agoText, runStarter } from '../utils/presence';
+import type { ScanRun } from '../types';
 
 interface ActionConsoleProps {
     alert: {
@@ -171,6 +174,71 @@ function CyberCard({ icon: Icon, title, subtitle, color, onClick, hasPlaceholder
     );
 }
 
+// === SHARED SESSIONS: confirm before acting on an analysis someone else started ===
+function ColleagueScanModal({ open, title, children, cancelLabel, confirmLabel, onCancel, onConfirm }: {
+    open: boolean; title: string; children: React.ReactNode; cancelLabel: string; confirmLabel: string;
+    onCancel: () => void; onConfirm: () => void;
+}) {
+    if (typeof document === 'undefined') return null;
+    return createPortal(
+        <AnimatePresence>
+            {open && (
+                <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+                    onClick={onCancel}
+                >
+                    <motion.div
+                        initial={{ scale: 0.9, opacity: 0, y: 20 }}
+                        animate={{ scale: 1, opacity: 1, y: 0 }}
+                        exit={{ scale: 0.9, opacity: 0, y: 20 }}
+                        className="w-full max-w-md bg-slate-900 border border-amber-500/30 rounded-xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="bg-amber-950/50 p-4 border-b border-amber-500/30 flex items-center gap-3">
+                            <Users className="text-amber-400" size={22} strokeWidth={2.4} />
+                            <div>
+                                <h3 className="text-amber-400 font-bold font-mono tracking-tight text-sm uppercase">{title}</h3>
+                                <p className="text-amber-200/70 text-[10px] uppercase font-mono tracking-wider">Shared session</p>
+                            </div>
+                        </div>
+                        <div className="p-5 space-y-4">
+                            <div className="text-slate-300 text-sm leading-relaxed">{children}</div>
+                            <div className="flex gap-3 pt-2">
+                                <button
+                                    onClick={onCancel}
+                                    className="flex-1 px-4 py-2 bg-slate-800 text-slate-300 border border-slate-700 rounded-lg hover:bg-slate-700 transition-all text-xs font-bold uppercase tracking-wider"
+                                >
+                                    {cancelLabel}
+                                </button>
+                                <button
+                                    onClick={onConfirm}
+                                    className="flex-1 px-4 py-2 bg-amber-500/20 text-amber-400 border border-amber-500/50 rounded-lg hover:bg-amber-500/30 hover:shadow-[0_0_15px_rgba(251,191,36,0.3)] transition-all text-xs font-bold uppercase tracking-wider shadow-lg"
+                                >
+                                    {confirmLabel}
+                                </button>
+                            </div>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>,
+        document.body
+    );
+}
+
+/** "Sara started this analysis 20 s ago." / "This analysis was started automatically 20 s ago." */
+const RunSentence = ({ run, me }: { run: ScanRun | null | undefined; me: string | undefined }) => {
+    const who = runStarter(run, me);
+    const ago = agoText(run?.at);
+    const when = ago ? ` ${ago}` : '';
+    return who
+        ? <><span className="text-amber-300 font-semibold">{who === 'you' ? 'You' : who}</span> started this analysis{when}.</>
+        : <>This analysis was started <span className="text-amber-300 font-semibold">automatically</span>{when}.</>;
+};
+
 // === STANDBY "NO-SELECTION" STATE ===
 function StandbyState() {
     return (
@@ -213,74 +281,112 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
         }
     }, [isScanning]);
 
+    // Shared Sessions: who started the analysis on screen. Stopping or restarting one that a
+    // colleague (or the automatic analysis) started asks first.
+    const myUsername: string | undefined = (user as any)?.preferred_username;
+    const scanRun: ScanRun | undefined = events[alert?.id || '']?.run || (alert as any)?.rawData?.ai_run;
+    const runIsSomeoneElses = !!scanRun && (scanRun.auto || !scanRun.by || scanRun.by !== myUsername);
+    const [confirmStop, setConfirmStop] = React.useState(false);
+    const [busyRun, setBusyRun] = React.useState<ScanRun | null>(null);
+
+    // A different alert: forget a question asked about the previous one
+    React.useEffect(() => {
+        setConfirmStop(false);
+        setBusyRun(null);
+    }, [alert?.id]);
+
     const handleInitiateScan = () => {
         if (!alert?.id) return;
-
         if (isScanning || isStopping) {
-            console.log(`🛑 [ActionConsole] Requesting Stop for: ${alert.id}`);
-            setIsStopping(true);
-            if (socket) {
-                socket.emit('stop_scan', { alert_id: alert.id });
-                // Immediate local Feedback to clear UI state
-                window.dispatchEvent(new CustomEvent('agent_update', {
-                    detail: {
-                        alert_id: alert.id,
-                        node: 'error',
-                        pipeline_status: 'failed',
-                        log: '🛑 Manual stop initiated...'
-                    }
-                }));
-            }
+            if (isScanning && !isStopping && runIsSomeoneElses) setConfirmStop(true);
+            else stopScan();
             return;
         }
+        startScan(false);
+    };
+
+    const stopScan = () => {
+        if (!alert?.id) return;
+        console.log(`🛑 [ActionConsole] Requesting Stop for: ${alert.id}`);
+        setIsStopping(true);
+        if (socket) {
+            socket.emit('stop_scan', { alert_id: alert.id });
+            // Immediate local Feedback to clear UI state
+            window.dispatchEvent(new CustomEvent('agent_update', {
+                detail: {
+                    alert_id: alert.id,
+                    node: 'error',
+                    pipeline_status: 'failed',
+                    log: '🛑 Manual stop initiated...'
+                }
+            }));
+        }
+    };
+
+    // Keys Nightshift writes into the alert: stripped so the AI doesn't "scan itself"
+    // if a previous attempt failed
+    const AI_POLLUTION = ['ai_status', 'verdict', 'ai_analysis_results', 'graph_layout', 'last_updated', 'log', 'ai_run'];
+
+    const startScan = (force: boolean) => {
+        if (!alert?.id || !socket) return;
+        const alertId = alert.id;
 
         // NEW: Reset isStopping when starting a new scan
         setIsStopping(false);
 
-        // ALWAYS force reset state when starting/re-starting to ensure clean UI
-        console.log(`♻️ [ActionConsole] Forcing fresh graph state: ${alert.id}`);
-        resetEvent(alert.id);
-        
-        // CRITICAL: Wipe local cache instantly to prevent 'ghosting' after refresh
-        // We use the new unified cache key handled by GraphVisualizer
-        window.dispatchEvent(new CustomEvent('clear-graph-cache', { detail: { alert_id: alert.id } }));
+        // CRITICAL: Create a clean copy of the alert for the scan
+        const cleanAlert: any = { ...alert };
+        const sourceRaw = (alert as any).rawData;
+        if (sourceRaw && typeof sourceRaw === 'object') {
+            cleanAlert.rawData = { ...sourceRaw };
+            AI_POLLUTION.forEach(k => delete cleanAlert.rawData[k]);
+        } else {
+            AI_POLLUTION.forEach(k => delete cleanAlert[k]);
+        }
 
-        console.log(`🚀 [ActionConsole] AI Scan triggered for: ${alert.id}`);
-        // Dispatch event after local state update to ensure components catch the clean state
-        setTimeout(() => window.dispatchEvent(new CustomEvent('switch-to-ai-graph')), 50);
-
-        if (socket) {
-            // CRITICAL: Create a clean copy of the alert for the scan
-            // We must strip any previous AI artifacts/logs so the AI doesn't 
-            // "scan itself" if a previous attempt failed.
-            const cleanAlert = { ...alert };
-            const rawData = (cleanAlert as any).rawData || cleanAlert;
-            
-            // If rawData is an object, strip AI pollution
-            if (typeof rawData === 'object' && rawData !== null) {
-                delete rawData.ai_status;
-                delete rawData.verdict;
-                delete rawData.ai_analysis_results;
-                delete rawData.graph_layout;
-                delete rawData.last_updated;
-                delete rawData.log; // Remove any internal AI processing logs
+        // The UI is reset only once the server has accepted the scan (not when it answers
+        // that a colleague's scan is running)
+        const beginLocally = (run?: ScanRun) => {
+            // ALWAYS force reset state when starting/re-starting to ensure clean UI
+            console.log(`♻️ [ActionConsole] Forcing fresh graph state: ${alertId}`);
+            if (sourceRaw && typeof sourceRaw === 'object') {
+                AI_POLLUTION.forEach(k => delete sourceRaw[k]);
             }
+            resetEvent(alertId, run);
 
-            socket.emit('initiate_scan', {
-                alert_id: alert.id,
-                alert_data: cleanAlert
-            });
+            // CRITICAL: Wipe local cache instantly to prevent 'ghosting' after refresh
+            // We use the new unified cache key handled by GraphVisualizer
+            window.dispatchEvent(new CustomEvent('clear-graph-cache', { detail: { alert_id: alertId } }));
+
+            console.log(`🚀 [ActionConsole] AI Scan triggered for: ${alertId}`);
+            // Dispatch event after local state update to ensure components catch the clean state
+            setTimeout(() => window.dispatchEvent(new CustomEvent('switch-to-ai-graph')), 50);
 
             // OPTIMISTIC UPDATE: Trigger local loaders immediately
             window.dispatchEvent(new CustomEvent('agent_update', {
                 detail: {
-                    alert_id: alert.id,
+                    alert_id: alertId,
                     node: 'reset',
                     pipeline_status: 'running',
                     log: '🚀 Cognitive investigation pipeline initiated...'
                 }
             }));
+        };
+
+        const request = { alert_id: alertId, alert_data: cleanAlert, force };
+        if (!socket.connected) {
+            // Offline: the request waits for the connection, as before
+            socket.emit('initiate_scan', request);
+            beginLocally();
+            return;
         }
+        socket.timeout(10000).emit('initiate_scan', request, (err: any, reply: any) => {
+            if (!err && reply?.status === 'busy') {
+                setBusyRun(reply.run || { by: null, name: null, at: '', auto: true });
+                return;
+            }
+            beginLocally(reply?.run || undefined);
+        });
     };
     const [isGenerating, setIsGenerating] = React.useState(false);
 
@@ -582,6 +688,10 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
     const hasVerdict = !!(activeEvent?.verdict || alert?.verdict || activeEvent?.node_results?.agent_judge?.verdict);
     const activeIsScanning = ACTIVE_PHASES.includes(pipelineStatus) && !hasVerdict;
     const isCompleted = pipelineStatus === 'completed' || hasVerdict;
+    // While running: who started it, when it was not you
+    const runningSubtitle = runIsSomeoneElses
+        ? (runStarter(scanRun, myUsername) ? `Started by ${runStarter(scanRun, myUsername)}` : 'Started automatically')
+        : "Investigation running";
 
     // State to remember if we ever completed, to prevent layout flashing back to A during re-scan
     const soarId = (activeEvent as any)?.case_id || (alert as any)?.case_id ||
@@ -858,13 +968,35 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
                 document.body
             )}
 
+            {/* SHARED SESSIONS: stopping or restarting an analysis someone else started */}
+            <ColleagueScanModal
+                open={confirmStop}
+                title="Stop this analysis?"
+                cancelLabel="Keep it running"
+                confirmLabel="Stop analysis"
+                onCancel={() => setConfirmStop(false)}
+                onConfirm={() => { setConfirmStop(false); stopScan(); }}
+            >
+                <RunSentence run={scanRun} me={myUsername} /> Stopping it cancels it for everyone.
+            </ColleagueScanModal>
+            <ColleagueScanModal
+                open={!!busyRun}
+                title="Analysis already running"
+                cancelLabel="Keep it running"
+                confirmLabel="Restart anyway"
+                onCancel={() => setBusyRun(null)}
+                onConfirm={() => { setBusyRun(null); startScan(true); }}
+            >
+                <RunSentence run={busyRun} me={myUsername} /> Restarting cancels it and starts over for everyone.
+            </ColleagueScanModal>
+
             {isHighSeverity || isCompleted || hasCompletedOnce ? (
                 /* === SCENARIO B: COMMANDER MODE (Level ≥ 7) OR COMPLETED SCAN === */
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 h-full">
                     <CyberCard
                         icon={isStopping ? RotateCcw : (activeIsScanning ? Square : (hasCompletedOnce ? RotateCcw : Play))}
                         title={isStopping ? "Stopping..." : (activeIsScanning ? "Stop AI scan" : (hasCompletedOnce ? "Restart AI Analysis" : "Analyze Alert with AI"))}
-                        subtitle={isStopping ? "Ending the task" : (activeIsScanning ? "Investigation running" : (hasCompletedOnce ? "Run the investigation again" : "Start the investigation"))}
+                        subtitle={isStopping ? "Ending the task" : (activeIsScanning ? runningSubtitle : (hasCompletedOnce ? "Run the investigation again" : "Start the investigation"))}
                         color={isStopping ? "slate" : (activeIsScanning ? "red" : "cyan")}
                         hasPlaceholder
                         centralIcon={isStopping ? RotateCcw : (activeIsScanning ? Square : (hasCompletedOnce ? RotateCcw : Play))}
@@ -900,7 +1032,7 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
                     <CyberCard
                         icon={isStopping ? RotateCcw : (activeIsScanning ? Square : Bot)}
                         title={isStopping ? "Stopping..." : (activeIsScanning ? "Stop AI scan" : "Analyze Alert with AI")}
-                        subtitle={isStopping ? "Ending the task" : (activeIsScanning ? "Investigation running" : "Start the investigation")}
+                        subtitle={isStopping ? "Ending the task" : (activeIsScanning ? runningSubtitle : "Start the investigation")}
                         color={isStopping ? "slate" : (activeIsScanning ? "red" : "cyan")}
                         hasPlaceholder
                         centralIcon={isStopping ? RotateCcw : (activeIsScanning ? Square : Play)}

@@ -1,9 +1,11 @@
 """Wazuh: alerts pushed by the Wazuh manager's integrator; health checked through the Wazuh API."""
 import random
+import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -12,6 +14,30 @@ from app.core import severity
 from app.schemas.alert import WazuhAgent, WazuhAlert, WazuhRule
 
 KIT_DIR = Path(__file__).resolve().parent / "wazuh_kit"
+
+# A Wazuh alert id ("<epoch seconds>.<offset>"): alerts imported with a made-up id are not in Wazuh
+WAZUH_ALERT_ID = re.compile(r"^\d{9,}\.\d+$")
+# The index pattern the Wazuh dashboard creates for alerts (its id is its title)
+ALERTS_INDEX_PATTERN = "wazuh-alerts-*"
+# Discover always searches a time range (by default the last 15 minutes): the link opens this much
+# either side of the time in the alert's id (the id filter picks the alert; the range only has to hold it)
+LINK_WINDOW = timedelta(hours=1)
+
+
+def _rison(value: str) -> str:
+    """A string in rison, the notation of OpenSearch Dashboards URLs."""
+    return "'" + value.replace("!", "!!").replace("'", "!'") + "'"
+
+
+def _url_state(value: str) -> str:
+    """Rison state in a URL, encoded the way OpenSearch Dashboards writes its own links."""
+    return quote(value, safe="()':,!*$-._~")
+
+
+# Wazuh dashboard generations: from 4.8 (OpenSearch Dashboards 2.10) Discover is the new one, under
+# /app/data-explorer/discover; up to 4.7 it is the classic /app/discover
+DASHBOARD_NEW = "4.8+"
+DASHBOARD_CLASSIC = "4.7-"
 
 
 def _unwrap(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -70,11 +96,41 @@ class WazuhConnector(SiemConnector):
         ConnectorField("wazuh_password", "API password", "password", bound_to="wazuh_url"),
         ConnectorField("wazuh_verify_tls", "Verify TLS certificate", "toggle", default=False,
                        help="Wazuh ships a self-signed API certificate. Turn on once it has a trusted one."),
+        ConnectorField("wazuh_dashboard_url", "Wazuh dashboard URL", "url", placeholder="https://wazuh.example.local",
+                       help="The Wazuh web interface analysts sign in to (not the API). Adds an Open in Wazuh button to each alert."),
+        ConnectorField("wazuh_dashboard_version", "Wazuh dashboard version", "select", default=DASHBOARD_NEW,
+                       options=((DASHBOARD_NEW, "4.8 or later"), (DASHBOARD_CLASSIC, "4.7 or earlier")),
+                       help="Its Discover page changed in 4.8: the Open in Wazuh button needs to know which one to open."),
     ]
 
     def alert_id(self, native_id: str) -> str:
         # Wazuh ids are unique per manager and were stored unprefixed before connectors existed
         return native_id
+
+    def alert_link(self, raw: Dict[str, Any], timestamp: Optional[datetime], config: Dict[str, Any]) -> Optional[str]:
+        """That exact alert in the Wazuh dashboard's Discover: the alerts index, filtered on the alert's
+        Wazuh id (unique per manager; a keyword field), around the time Wazuh raised it, which is the
+        first part of the id ("<Unix time>.<offset>"). Nightshift keeps the id of an alert as Wazuh wrote
+        it, so this is the same document the dashboard holds.
+
+        The filter and the time travel in the global state (_g), the part Discover reads when it opens
+        from a link. Checked on a Wazuh 4.8.2 dashboard: its new Discover ignores a search (_q) given in
+        the link, and the classic /app/discover link is redirected to it without any state."""
+        base = str(config.get("wazuh_dashboard_url") or "").strip().rstrip("/")
+        alert_id = str(_unwrap(raw or {}).get("id") or "")
+        if not base or not WAZUH_ALERT_ID.match(alert_id):
+            return None
+        when = datetime.fromtimestamp(int(alert_id.split(".")[0]), tz=timezone.utc)
+        iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        index, value = _rison(ALERTS_INDEX_PATTERN), _rison(alert_id)
+        id_filter = (f"(meta:(alias:!n,disabled:!f,index:{index},key:id,negate:!f,params:(query:{value}),type:phrase),"
+                     f"query:(match_phrase:(id:{value})),'$state':(store:globalState))")
+        global_state = (f"(filters:!({id_filter}),refreshInterval:(pause:!t,value:0),"
+                        f"time:(from:{_rison(iso(when - LINK_WINDOW))},to:{_rison(iso(when + LINK_WINDOW))}))")
+        if config.get("wazuh_dashboard_version") == DASHBOARD_CLASSIC:
+            return f"{base}/app/discover#/?_g={_url_state(global_state)}&_a={_url_state(f'(index:{index})')}"
+        app_state = f"(discover:(columns:!(_source),isDirty:!f,sort:!()),metadata:(indexPattern:{index},view:discover))"
+        return f"{base}/app/data-explorer/discover#?_a={_url_state(app_state)}&_g={_url_state(global_state)}"
 
     def normalize(self, payload: Dict[str, Any], config: Dict[str, Any]) -> NormalizedAlert:
         alert = _unwrap(payload)

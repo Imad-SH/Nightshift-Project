@@ -1,7 +1,10 @@
 """TheHive: case management platform (escalations become TheHive alerts)."""
 from typing import Any, Dict, Optional
 
-from app.connectors.base import ConnectorField, EscalationRequest, EscalationResult, SoarConnector, TestResult
+import httpx
+
+from app.connectors.base import (CASE_CLOSED, CASE_OPEN, ConnectorField, EscalationRequest, EscalationResult,
+                                 SoarConnector, TestResult)
 from app.services.thehive_service import TheHiveService
 
 
@@ -51,3 +54,39 @@ class TheHiveConnector(SoarConnector):
     def case_link(self, case_id: str, config: Dict[str, Any]) -> Optional[str]:
         url = (config.get("thehive_url") or "").rstrip("/")
         return f"{url}/alerts/{case_id}/details" if url and case_id else None
+
+    async def case_status(self, case_id: str, config: Dict[str, Any]) -> Optional[str]:
+        """An escalation is a TheHive alert. It is closed once TheHive closes it, or once the case it
+        was imported into is closed; deleted counts as closed. TheHive 5 reports this as the fixed
+        "stage" (New, InProgress, Imported, Closed); statuses are custom labels, so they are not used."""
+        if not self.is_configured(config) or not case_id:
+            return None
+        service = _service(config)
+        try:
+            async with httpx.AsyncClient(verify=service.verify_tls, timeout=10.0) as client:
+                response = await client.get(f"{service.url}/api/v1/alert/{case_id}", headers=service.headers)
+                if _not_found(response):
+                    return CASE_CLOSED
+                response.raise_for_status()
+                alert = response.json()
+                if alert.get("stage") == "Closed":
+                    return CASE_CLOSED
+                if not alert.get("caseId"):
+                    return CASE_OPEN
+                response = await client.get(f"{service.url}/api/v1/case/{alert['caseId']}", headers=service.headers)
+                if _not_found(response):
+                    return CASE_CLOSED
+                response.raise_for_status()
+                return CASE_CLOSED if response.json().get("stage") == "Closed" else CASE_OPEN
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+
+
+def _not_found(response: httpx.Response) -> bool:
+    """TheHive's answer for something deleted (not a wrong URL, which has no NotFoundError body)."""
+    if response.status_code != 404:
+        return False
+    try:
+        return response.json().get("type") == "NotFoundError"
+    except (ValueError, AttributeError):
+        return False

@@ -10,6 +10,7 @@ import { SOCStatistics } from './components/SOCStatistics';
 import { IntegrationSettings } from './components/IntegrationSettings';
 import { CTIConfiguration } from './components/CTIConfiguration';
 import { useSocAuth } from './contexts/AuthContext';
+import { usePresenceReporter } from './hooks/useSocket';
 import type { AppTab } from './types';
 
 const DashboardContent = () => {
@@ -38,26 +39,74 @@ const DashboardContent = () => {
     setSubTab(null);
   };
 
+  // Shared Sessions: colleagues see the alert open here (only while the Monitoring tab shows it)
+  usePresenceReporter(activeTab === 'MONITORING' ? selectedAlertId ?? null : null);
+
+  // The alert panel (Alert Details / AI Analysis) can be maximized over the alert list and the
+  // action bar; Escape restores it, unless the key was meant for a text field or already used
+  const [panelMaximized, setPanelMaximized] = useState(false);
+  useEffect(() => {
+    if (!panelMaximized) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      setPanelMaximized(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [panelMaximized]);
+
+  // Open an alert from elsewhere (the header's list of who is online)
+  useEffect(() => {
+    const openAlert = (e: Event) => {
+      const id = (e as CustomEvent<{ alert_id?: string }>).detail?.alert_id;
+      if (!id) return;
+      setSelectedAlertId(id);
+      localStorage.setItem('selectedAlertId', id);
+      setActiveTab('MONITORING');
+      setSubTab(null);
+    };
+    window.addEventListener('open-alert', openAlert);
+    return () => window.removeEventListener('open-alert', openAlert);
+  }, []);
+
+  // The open alert was deleted (here or by the analyst who added it): close it
+  useEffect(() => {
+    const alertDeleted = (e: Event) => {
+      const id = (e as CustomEvent<{ alert_id?: string }>).detail?.alert_id;
+      setSelectedAlertId(prev => {
+        if (!id || prev !== id) return prev;
+        localStorage.removeItem('selectedAlertId');
+        return undefined;
+      });
+    };
+    window.addEventListener('alert-deleted', alertDeleted);
+    return () => window.removeEventListener('alert-deleted', alertDeleted);
+  }, []);
+
   return (
     <DashboardLayout activeTab={activeTab} setActiveTab={handleTabChange} subTab={subTab}>
       {/* MONITORING TAB - Always mounted, hidden via CSS to preserve graph state across tab switches */}
       <div className={activeTab === 'MONITORING' ? 'contents' : 'hidden'}>
-          {/* Zone 1: Left - Live Stream (30%) */}
-          <div className="col-span-3 h-full min-h-0 relative z-50">
+          {/* Zone 1: Left - Live Stream (30%); hidden, not unmounted, while the panel is maximized */}
+          <div className={`col-span-3 h-full min-h-0 relative z-50${panelMaximized ? ' hidden' : ''}`}>
             <LiveAlertStream onSelectAlert={handleSelectAlert} selectedAlertId={selectedAlertId} />
           </div>
 
           {/* Zone 2: Right - Graph Visualizer (most of the height) & XRay Inspector (a compact action bar) */}
-          <div className="col-span-7 h-full flex flex-col gap-4 overflow-hidden">
+          <div className={`${panelMaximized ? 'col-span-10' : 'col-span-7'} h-full flex flex-col gap-4 overflow-hidden`}>
             {/* Top: Graph Section - takes the remaining height */}
             <div className="flex-1 min-h-0">
               <GraphVisualizer
                 selectedAlertId={selectedAlertId}
+                maximized={panelMaximized}
+                onToggleMaximize={() => setPanelMaximized(m => !m)}
               />
             </div>
 
             {/* Bottom: Inspector Section - sized to the action buttons */}
-            <div className="flex-none h-[164px] flex flex-col">
+            <div className={`flex-none h-[164px] flex flex-col${panelMaximized ? ' hidden' : ''}`}>
               <XRayInspector 
                 selectedAlertId={selectedAlertId} 
               />
@@ -85,7 +134,7 @@ const DashboardContent = () => {
 
       {activeTab === 'STATISTICS' && (
         <div className="col-span-10 h-full min-h-0">
-          <SOCStatistics />
+          <SOCStatistics subTab={subTab} onSubTabChange={setSubTab} />
         </div>
       )}
 

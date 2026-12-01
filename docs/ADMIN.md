@@ -53,8 +53,11 @@ Create and manage accounts under **Users Management**. Roles:
 
 | Role | Can |
 |---|---|
-| SOC Manager | Everything, including Integrations, LLM and CTI settings, users, login activity |
-| L1 / L2 / L3 SOC Analyst | Monitor alerts, run AI scans, escalate to the SOAR, view statistics |
+| Administrator | Everything, including Integrations, LLM and CTI settings, users, login activity |
+| SOC Manager, Developer, L1 / L2 / L3 SOC Analyst | Monitor alerts, run AI scans, escalate to the SOAR, view statistics |
+
+The administrator account created at installation has the Administrator role. An administrator
+cannot remove their own Administrator role; another administrator has to change it.
 
 Accounts are locked for a while after 10 failed sign-ins in a row.
 

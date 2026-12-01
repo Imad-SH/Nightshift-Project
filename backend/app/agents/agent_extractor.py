@@ -24,7 +24,7 @@ class Observable(BaseModel):
     """
     value: str = Field(description="The actual string extracted (e.g., '1248', '0x800702E4').")
     type: str = Field(description="Detailed technical type (e.g., 'PID', 'HRESULT', 'CLSID', 'Binary Path', 'User').")
-    label: str = Field(description="Friendly name/category for the artifact.")
+    label: str = Field(description="Short name of what the value is (e.g. 'IP Address', 'Tenant ID'), never the category of its list (System, Network, Identity, File).")
     context: Optional[str] = Field(None, description="Optional hex or human-readable context (e.g. 'Elevation Required').")
 
 class UniversalExtraction(BaseModel):
@@ -174,8 +174,8 @@ class IocExtractor:
                 if not isinstance(obj, dict): return obj
                 blacklisted_keys = {
                     'ai_analysis_results', 'results', 'ai_status', 'verdict', 
-                    'graph_layout', 'rawData', 'external_intel', 'sources_queried', 
-                    'critical_tags', 'analysis_reasoning'
+                    'graph_layout', 'ai_run', 'rawData', 'external_intel', 'sources_queried', 
+                    'critical_tags', 'analysis_reasoning', '_injected_by_user'
                 }
                 clean_obj = {}
                 for k, v in obj.items():
@@ -258,6 +258,8 @@ You are an Elite SOC Forensic Analyst. Your task is to extract technical indicat
    - EVERY item in 'identities', 'network', 'system', and 'files' MUST be an object following the 'Observable' schema.
    - NEVER return a raw string in these lists.
    - For each item, determine its most specific technical label (e.g. 'Process ID', 'CLSID', 'HRESULT Error', 'Account SID', 'Binary Path', 'WMI Class').
+   - 'type' and 'label' say what the value itself is (an IP is 'IP Address', a GUID is e.g. 'Tenant ID' or 'Correlation ID'),
+     never the name of the list it is in: no 'System', 'Network', 'User', 'Identity' or 'File' as a label.
    - If a value is a number, identify what it represents in the context of the log (e.g. 'Process ID').
 
 4. Be EXHAUSTIVE but ACCURATE. Do not invent data.

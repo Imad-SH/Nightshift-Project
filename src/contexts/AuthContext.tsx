@@ -2,6 +2,7 @@ import { useAuth } from 'react-oidc-context';
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { apiBase, getConfig } from '../config';
+import { ADMIN_ROLES, ROLE_LABELS, roleLabelOf } from '../roles';
 
 interface AuthContextType {
   isAuthenticated: boolean;
@@ -35,14 +36,9 @@ export const SocAuthProvider = ({ children }: { children: ReactNode }) => {
   const auth = useAuth();
   // Helper to map technical roles to human-readable titles
   const mapRoleToTitle = (roleList: string[]) => {
-    const roles = roleList.map(r => r.toLowerCase());
-    if (roles.includes('soc_manager') || roles.includes('soc_admin') || roles.includes('admin') || roles.includes('administrator')) {
-        return 'SOC Manager';
-    }
-    if (roles.includes('soc_analyst_l3')) return 'L3 SOC Analyst';
-    if (roles.includes('soc_analyst_l2')) return 'L2 SOC Analyst';
-    if (roles.includes('soc_analyst_l1') || roles.includes('soc_analyst')) return 'L1 SOC Analyst';
-    
+    const label = roleLabelOf(roleList);
+    if (label) return label;
+
     if (roleList.length > 0) {
         const socRole = roleList.find(r => 
             r.toLowerCase().includes('soc') && 
@@ -109,8 +105,9 @@ export const SocAuthProvider = ({ children }: { children: ReactNode }) => {
             setRoles(data.roles);
           }
 
-          // 2. Prioritize literal title attribute from Keycloak (the one we save in UI)
-          if (data && data.title && data.title.trim()) {
+          // 2. Prioritize literal title attribute from Keycloak (the one we save in UI), unless it is
+          //    a role name: the roles decide those, so a role changed elsewhere never shows the old one
+          if (data && data.title && data.title.trim() && !ROLE_LABELS.includes(data.title.trim())) {
             console.log('DEBUG: Using Literal Backend Title:', data.title);
             setUserTitle(data.title);
           } else {
@@ -140,15 +137,9 @@ export const SocAuthProvider = ({ children }: { children: ReactNode }) => {
     user: auth.user?.profile,
     token: auth.user?.access_token || null,
     roles,
-    isSocAdmin: roles.some(role => {
-      const r = role.toLowerCase();
-      return r === 'soc_admin' || r === 'soc_manager' || r === 'admin' || r === 'administrator';
-    }) ||
-    // admin access comes from roles only (never from the account name)
-    (auth.user?.profile as any)?.realm_access?.roles?.some((r: string) => {
-      const lowerR = r.toLowerCase();
-      return lowerR === 'soc_admin' || lowerR === 'soc_manager' || lowerR === 'admin' || lowerR === 'administrator';
-    }),
+    // Administrator only (SOC Manager has the analyst functions); from roles, never from the account name
+    isSocAdmin: roles.some(role => ADMIN_ROLES.includes(role.toLowerCase())) ||
+    (auth.user?.profile as any)?.realm_access?.roles?.some((r: string) => ADMIN_ROLES.includes(r.toLowerCase())),
     userTitle: (userTitle || (auth.isLoading ? 'SYNCING...' : '')).toUpperCase(),
     login: () => auth.signinRedirect(),
     logout: () => auth.signoutRedirect(),

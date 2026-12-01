@@ -6,6 +6,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.core import presence, visibility
 import httpx
 
 # Setup logging
@@ -18,9 +19,23 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+class AlertAwareServer(socketio.AsyncServer):
+    """Keeps private imports private on the live channel: a broadcast about one alert (new_alert,
+    or any event naming it in alert_id: AI progress, reports, case status) goes only to the
+    connections of its owner when the alert is private. alert_visibility is the exception: everyone
+    must hear that an alert stopped being shared, to drop it."""
+
+    async def emit(self, event, data=None, to=None, room=None, **kwargs):
+        if to is None and room is None and isinstance(data, dict) and event != 'alert_visibility':
+            owner = visibility.private_owner(data.get('id') if event == 'new_alert' else data.get('alert_id'))
+            if owner:
+                room = visibility.user_room(owner)
+        return await super().emit(event, data, to=to, room=room, **kwargs)
+
+
 # Create Socket.IO async server
 # INCREASE BUFFER SIZE for Base64 PDF transmission (Default is 1MB)
-sio = socketio.AsyncServer(
+sio = AlertAwareServer(
     async_mode='asgi',
     cors_allowed_origins=(settings.socketio_cors_allowed_origins.strip() if settings.socketio_cors_allowed_origins.strip() == "*"
                           else [o.strip() for o in settings.socketio_cors_allowed_origins.split(",") if o.strip()]),
@@ -36,6 +51,37 @@ socket_app = socketio.ASGIApp(sio, socketio_path="socket.io")
 
 # Track active scan tasks
 active_scans = {}
+# Who started each running scan: {"by": username or None, "name", "at", "auto"} (None = automatic)
+scan_runs = {}
+
+
+async def broadcast_presence() -> None:
+    """Send everyone the list of connected analysts and the alert each one has open."""
+    await sio.emit('presence', {'users': presence.snapshot()})
+
+
+async def publish_alert(alert) -> None:
+    """An alert just became public: every analyst gets it, as their history gives it."""
+    visibility.remember(alert.wazuh_id, visibility.PUBLIC, alert.owner)
+    await sio.emit('alert_visibility', {'alert_id': alert.wazuh_id, 'visibility': visibility.PUBLIC,
+                                        'owner': alert.owner, 'alert': _alert_payload(alert)})
+
+
+async def withdraw_alert(alert) -> None:
+    """An alert just became private: its owner keeps it, everyone else drops it (no content sent)."""
+    visibility.remember(alert.wazuh_id, visibility.PRIVATE, alert.owner)
+    await sio.emit('alert_visibility', {'alert_id': alert.wazuh_id, 'visibility': visibility.PRIVATE,
+                                        'owner': alert.owner})
+
+
+def _scan_run(user: dict | None) -> dict:
+    """Who started a scan and when; no user means it was started automatically."""
+    return {
+        'by': user.get('username') if user else None,
+        'name': user.get('name') if user else None,
+        'at': datetime.now(timezone.utc).isoformat(),
+        'auto': user is None,
+    }
 
 
 def _alert_payload(alert) -> dict:
@@ -62,6 +108,10 @@ def _alert_payload(alert) -> dict:
         'case_system': alert.case_system,
         'case_id': alert.case_id,
         'case_url': integrations.case_link(alert),
+        'siem_url': integrations.siem_link(alert),
+        **integrations.escalation_fields(alert),
+        'visibility': alert.visibility or visibility.PUBLIC,
+        'owner': alert.owner,
     }
 
 @sio.event
@@ -77,9 +127,15 @@ async def connect(sid, environ, auth=None):
         user = await asyncio.to_thread(verify_jwt, token)
     except Exception:
         raise socketio.exceptions.ConnectionRefusedError("invalid or expired token")
-    await sio.save_session(sid, {"username": user.get("preferred_username")})
+    name = presence.display_name(user)
+    await sio.save_session(sid, {"username": user.get("preferred_username"), "name": name})
     print(f"🔌 Client connected: {sid} ({user.get('preferred_username')})")
-    
+    # Live events about this analyst's private imports are sent to this room only
+    if user.get("preferred_username"):
+        await sio.enter_room(sid, visibility.user_room(user.get("preferred_username")))
+    presence.join(sid, user.get("preferred_username"), name)
+    await broadcast_presence()
+
     # 1. Immediately confirm connection to restore "ONLINE" status
     await sio.emit('connection_established', {'status': 'connected'}, room=sid)
     
@@ -96,8 +152,8 @@ async def connect(sid, environ, auth=None):
     from app.services.alert_service import AlertService
     async with AsyncSessionLocal() as db:
         try:
-            # Removed all limits to fetch the entire database history
-            db_alerts = await AlertService.get_alerts(db, limit=None)
+            # Removed all limits to fetch the entire database history (what this analyst may see)
+            db_alerts = await AlertService.get_alerts(db, limit=None, viewer=user.get("preferred_username"))
             
             # Format alerts for frontend consumption
             history_payload = [_alert_payload(alert) for alert in db_alerts]
@@ -130,21 +186,22 @@ async def handle_get_alerts_history(sid, data=None):
     end_time_str = data.get('end_time')
     
     print(f"🔄 [Socket] History requested by {sid} (skip={skip}, limit={limit}, hours={hours}, explicit_date={bool(start_time_str)})")
-    
+    viewer = (await sio.get_session(sid)).get('username')
+
     async with AsyncSessionLocal() as db:
         try:
              if start_time_str and end_time_str:
                  # Explicit Date Range
                  start_dt = datetime.fromisoformat(start_time_str.replace('Z', '+00:00'))
                  end_dt = datetime.fromisoformat(end_time_str.replace('Z', '+00:00'))
-                 db_alerts = await AlertService.get_alerts_between(db, start_time=start_dt, end_time=end_dt, limit=None, skip=skip)
+                 db_alerts = await AlertService.get_alerts_between(db, start_time=start_dt, end_time=end_dt, limit=None, skip=skip, viewer=viewer)
              elif hours == -1:
                  # Fetch all history regardless of time
-                 db_alerts = await AlertService.get_alerts(db, limit=None, skip=skip)
+                 db_alerts = await AlertService.get_alerts(db, limit=None, skip=skip, viewer=viewer)
              else:
                  # Rolling Window
                  start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
-                 db_alerts = await AlertService.get_alerts_since(db, start_time=start_time, limit=limit, skip=skip)
+                 db_alerts = await AlertService.get_alerts_since(db, start_time=start_time, limit=limit, skip=skip, viewer=viewer)
 
                  
              history_payload = [_alert_payload(alert) for alert in db_alerts]
@@ -161,27 +218,50 @@ async def handle_get_alerts_history(sid, data=None):
 async def disconnect(sid):
     """Handle client disconnection"""
     print(f"🔌 Client disconnected: {sid}")
+    if presence.leave(sid):
+        await broadcast_presence()
+
+@sio.on('presence_update')
+async def handle_presence_update(sid, data):
+    """A client reports the alert it has open ({viewing}) or that its user is away ({idle})."""
+    if presence.update(sid, data):
+        await broadcast_presence()
+
+@sio.on('refresh_case_status')
+async def handle_refresh_case_status(sid, data=None):
+    """An analyst opened the Open cases list: check the SOAR now rather than at the next round."""
+    from app.services import case_status
+    case_status.request_check()
 
 @sio.on('stop_scan')
 async def handle_stop_scan(sid, data):
     """Handle request to stop an active scan"""
     alert_id = data.get('alert_id')
     print(f"📡 [Socket] Received stop_scan request for ID: {alert_id} from {sid}")
-    
+    session = await sio.get_session(sid)
+    if not visibility.can_see(alert_id, session.get('username')):
+        return
+    stopped_by = session.get('name') or session.get('username') or 'an analyst'
+    # Keep who started the scan, and add who stopped it
+    run = {**(scan_runs.get(alert_id) or {}), 'stopped_by': stopped_by, 'stopped_by_user': session.get('username'),
+           'stopped_at': datetime.now(timezone.utc).isoformat()}
+
     # 1. Cancel the async task if it exists
     if alert_id in active_scans:
         print(f"🛑 [Socket] Task found! Cancelling scan for alert: {alert_id}")
         task = active_scans.pop(alert_id)
         task.cancel()
-    
+    scan_runs.pop(alert_id, None)
+
     # 2. PERSIST the failed status so it doesn't revert on refresh
     from app.services.alert_service import AlertService
     async with AsyncSessionLocal() as db:
         try:
             await AlertService.update_ai_results(
-                db, alert_id, 
-                node_results={'agent_judge': {'status': 'Failed', 'analysis_reasoning': 'Scan cancelled by operator.'}}, 
-                status='failed'
+                db, alert_id,
+                node_results={'agent_judge': {'status': 'Failed', 'analysis_reasoning': f'Scan cancelled by {stopped_by}.'}},
+                status='failed',
+                run=run,
             )
             print(f"💾 [Socket] Persisted 'failed' status for stopped scan: {alert_id}")
         except Exception as e:
@@ -192,13 +272,15 @@ async def handle_stop_scan(sid, data):
         'alert_id': alert_id,
         'node': 'error',
         'pipeline_status': 'failed',
-        'log': '🛑 Scan halted by operator.'
+        'run': run,
+        'log': f'🛑 Scan stopped by {stopped_by}.'
     })
 
-async def trigger_ai_scan(alert_id: str, alert_data: dict):
+async def trigger_ai_scan(alert_id: str, alert_data: dict, started_by: dict | None = None):
     """
     Unified entry point for triggering an AI scan.
     Can be called from Socket.IO events or from the Webhook.
+    started_by is the analyst's session ({username, name}); None for an automatic scan.
     """
     if alert_id in active_scans:
         print(f"🛑 [Socket] Scan already in progress for {alert_id}. Cancelling to initiate Re-scan.")
@@ -210,13 +292,16 @@ async def trigger_ai_scan(alert_id: str, alert_data: dict):
         except: pass
 
     # Create background task
-    task = asyncio.create_task(run_scan_pipeline(alert_id, alert_data))
+    run = _scan_run(started_by)
+    task = asyncio.create_task(run_scan_pipeline(alert_id, alert_data, run))
     active_scans[alert_id] = task
-    
+    scan_runs[alert_id] = run
+
     # Clean up when task is done
     def on_task_done(t):
         if active_scans.get(alert_id) == t:
             active_scans.pop(alert_id, None)
+            scan_runs.pop(alert_id, None)
             print(f"🧹 [Socket] Cleaned up completed/cancelled task for: {alert_id}")
             
     task.add_done_callback(on_task_done)
@@ -228,8 +313,9 @@ async def handle_save_graph(sid, data):
     alert_id = data.get('alert_id')
     nodes = data.get('nodes', [])
     edges = data.get('edges', [])
-    
+
     if not alert_id: return
+    if not visibility.can_see(alert_id, (await sio.get_session(sid)).get('username')): return
     
     from app.services.alert_service import AlertService
     async with AsyncSessionLocal() as db:
@@ -241,16 +327,29 @@ async def handle_save_graph(sid, data):
             print(f"⚠️ [Socket] Graph Sync Failed: {str(e)}")
 @sio.on('initiate_scan')
 async def handle_initiate_scan(sid, data):
-    """Handle AI scan initiation from frontend"""
+    """Handle AI scan initiation from frontend.
+
+    The reply tells the client what happened. A scan someone else (or the automatic analysis)
+    is already running is not restarted unless the client confirms with force=True, so one
+    analyst's click never silently cancels a colleague's investigation."""
     alert_id = data.get('alert_id')
-    await trigger_ai_scan(alert_id, data.get('alert_data'))
+    session = await sio.get_session(sid)
+    if not visibility.can_see(alert_id, session.get('username')):
+        return {'status': 'not_found'}
+    running = scan_runs.get(alert_id) if alert_id in active_scans else None
+    if running and running.get('by') != session.get('username') and not data.get('force'):
+        return {'status': 'busy', 'run': running}
+    await trigger_ai_scan(alert_id, data.get('alert_data'), started_by=session)
+    return {'status': 'started', 'run': scan_runs.get(alert_id)}
 
 @sio.on('generate_report')
 async def handle_generate_report(sid, data):
     """Handle request to generate a detailed PDF report for an investigation (Non-blocking)"""
     alert_id = data.get('alert_id')
     print(f"📄 [Report] Generation requested for: {alert_id}")
-    
+    if not visibility.can_see(alert_id, (await sio.get_session(sid)).get('username')):
+        return
+
     event_data = data.get('event_data')
     
     # 1. Validate Data
@@ -332,16 +431,17 @@ async def handle_generate_report(sid, data):
             'log': f'[Report] Exception: {str(e)}'
         })
 
-async def run_scan_pipeline(alert_id: str, raw_data: any):
+async def run_scan_pipeline(alert_id: str, raw_data: any, run: dict | None = None):
     """The actual async pipeline logic"""
     print(f"🚀 [Socket] AI Scan pipeline started for alert: {alert_id}")
 
     from app.services.alert_service import AlertService
+    run = run or _scan_run(None)
 
     # Always source clean Wazuh data from DB to prevent AI output from previous scans
-    # from contaminating re-scans (ai_status/ai_analysis_results/verdict/graph_layout are
+    # from contaminating re-scans (ai_status/ai_analysis_results/verdict/graph_layout/ai_run are
     # written back into raw_data by update_ai_results and must be stripped before agents see it).
-    _AI_KEYS = {'ai_status', 'ai_analysis_results', 'verdict', 'graph_layout'}
+    _AI_KEYS = {'ai_status', 'ai_analysis_results', 'verdict', 'graph_layout', 'ai_run'}
     async with AsyncSessionLocal() as db:
         db_alert = await AlertService.get_alert_by_wazuh_id(db, alert_id)
         if db_alert and db_alert.raw_data:
@@ -358,12 +458,13 @@ async def run_scan_pipeline(alert_id: str, raw_data: any):
 
         # Reset AI state so re-scan starts visually and logically fresh
         await AlertService.update_graph_layout(db, alert_id, [], [])
-        await AlertService.update_ai_results(db, alert_id, {}, status='running', clear_verdict=True)
+        await AlertService.update_ai_results(db, alert_id, {}, status='running', clear_verdict=True, run=run)
 
     await sio.emit('agent_update', {
         'alert_id': alert_id,
         'node': 'reset',
         'pipeline_status': 'running',
+        'run': run,
         'log': '♻️ Starting fresh investigation sequence...'
     })
     
@@ -661,7 +762,11 @@ async def run_scan_pipeline(alert_id: str, raw_data: any):
         from app.services import integrations
         from app.connectors.base import EscalationRequest
         case_info = {}
-        if integrations.should_auto_escalate(alert_info['score'], verdict.get('verdict')):
+        if visibility.private_owner(alert_id):
+            # A private import is never escalated automatically: a SOAR case is visible to the whole
+            # team, so its owner escalates it by hand if they choose to
+            print(f"ℹ️ [Socket] {alert_id} is a private import: no automatic escalation.")
+        elif integrations.should_auto_escalate(alert_info['score'], verdict.get('verdict')):
             soar = integrations.active_soar()
             try:
                 print(f"🚀 [Socket] Severity {alert_info['score']}, verdict {verdict.get('verdict')}: auto-escalating to {soar.name}...")
@@ -684,7 +789,8 @@ async def run_scan_pipeline(alert_id: str, raw_data: any):
                         },
                         is_ai_analyzed=True,
                     ))
-                case_info = integrations.case_fields(soar.id, result.case_id, result.case_url)
+                case_info = {**integrations.case_fields(soar.id, result.case_id, result.case_url),
+                             'escalated_by': integrations.SYSTEM_ESCALATION, 'case_status': 'open'}
             except integrations.AlreadyEscalated:
                 print(f"ℹ️ [Socket] {alert_id} already has a case in {soar.name}; not escalating again.")
             except Exception as esc_err:

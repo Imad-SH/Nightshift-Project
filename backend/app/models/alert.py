@@ -35,6 +35,18 @@ class AlertModel(Base):
     # Legacy per-SOAR references, kept for existing escalations (mirrored into case_*)
     flowintel_id = Column(String, nullable=True, index=True)
     thehive_id = Column(String, nullable=True, index=True)
-    
+
+    # Who escalated it: an analyst (name and account) or "System" for automatic escalation
+    escalated_by = Column(String, nullable=True)
+    escalated_by_user = Column(String, nullable=True)
+    escalated_at = Column(DateTime(timezone=True), nullable=True)
+    # Whether its case is still open in the SOAR ("open" / "closed"; unknown until first checked)
+    case_status = Column(String(16), nullable=True)
+    case_checked_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Manual imports: the importer's account, and whether only they can see it (app/core/visibility.py)
+    visibility = Column(String(16), nullable=False, default="public", server_default="public")
+    owner = Column(String, nullable=True, index=True)
+
     def __repr__(self):
         return f"<Alert(id={self.id}, wazuh_id={self.wazuh_id}, title={self.title})>"

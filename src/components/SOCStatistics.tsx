@@ -12,7 +12,9 @@ import {
 
 import { startOfDay, startOfMonth, endOfMonth, addMonths, format } from 'date-fns';
 import { MitreMatrix } from './MitreMatrix';
-import { TimeFilterControl } from './TimeFilterControl';
+import { RulesMapping } from './rulesMapping/RulesMapping';
+import { TimeFilterControl, type RelativeTime } from './TimeFilterControl';
+import { toLocalInput } from '../utils/timeRange';
 import { apiBase } from '../config';
 
 const MITRE_TACTICS = [
@@ -93,41 +95,56 @@ const MITREBarChart = ({ timeframe, startDate, endDate, monthlyNavigator }: any)
     if (loading) return <div className="h-[260px] flex items-center justify-center font-mono text-[10px] text-cyan-500 uppercase tracking-widest animate-pulse">Mapping Tactics...</div>;
 
     const maxCount = Math.max(...data.map(d => d.count), 1);
+    const total = data.reduce((sum, d) => sum + d.count, 0);
 
+    // A horizontal bar per tactic, in MITRE's order: the name readable on the left, the count in an
+    // aligned column on the right. One series, so one colour: accent-800 (cyan-800), the accent step
+    // that passes the dark-surface lightness band and 3:1 contrast; text stays in the text inks
     return (
-        <div className="w-full flex items-stretch gap-1 mt-4 pl-6 h-[270px] xl:h-[310px]">
+        <div className="relative flex-1 min-h-[300px] flex flex-col" role="list" aria-label="Alerts per ATT&CK tactic">
             {data.map((item, i) => {
-                const height = item.count > 0 ? (item.count / maxCount) * 100 : 0;
+                const width = item.count > 0 ? Math.max((item.count / maxCount) * 100, 1.5) : 0;
+                const share = total ? (item.count / total) * 100 : 0;
                 return (
-                    <div key={item.tactic} className="flex-1 flex flex-col items-center">
-                        <div className="w-full flex-1 flex items-end justify-center border-b border-white/10 relative group pt-6">
-                            <motion.div 
-                                initial={{ height: 0 }}
-                                animate={{ height: `${height}%` }}
-                                transition={{ duration: 1, delay: i * 0.02 }}
-                                className={cn(
-                                    "w-[90%] rounded-t-[4px] transition-all duration-300 group-hover:brightness-125 relative",
-                                    item.count > 0 
-                                        ? "bg-gradient-to-t from-cyan-600/80 to-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.2)]" 
-                                        : "bg-transparent"
-                                )}
+                    <div
+                        key={item.tactic}
+                        role="listitem"
+                        className="group/row relative flex-1 min-h-[22px] grid grid-cols-[150px_minmax(0,1fr)_56px] xl:grid-cols-[172px_minmax(0,1fr)_64px] items-center gap-3 px-2 rounded-md transition-colors hover:bg-white/[0.04]"
+                    >
+                        <span className={cn("text-[11.5px] truncate", item.count > 0 ? "text-slate-100 font-medium" : "text-slate-400")} title={item.tactic}>
+                            {item.tactic}
+                        </span>
+
+                        {/* Bar from the baseline; the hover tooltip names the share of all mapped alerts */}
+                        <div className="relative h-full flex items-center border-l border-white/15">
+                            <motion.div
+                                initial={{ width: 0 }}
+                                animate={{ width: `${width}%` }}
+                                transition={{ duration: 0.6, delay: i * 0.02, ease: 'easeOut' }}
+                                className="h-3 xl:h-3.5 rounded-r-[4px] bg-cyan-800 transition-colors group-hover/row:bg-cyan-700"
+                            />
+                            <div
+                                className="absolute bottom-full mb-0.5 z-20 pointer-events-none opacity-0 group-hover/row:opacity-100 transition-opacity whitespace-nowrap rounded-md border border-cyan-500/30 bg-slate-900/95 px-2 py-1 text-[10.5px] text-slate-200 shadow-[0_8px_20px_rgba(0,0,0,0.5)]"
+                                style={{ left: `${Math.min(width, 62)}%` }}
                             >
-                                 {item.count > 0 && (
-                                    <div className="absolute -top-7 left-1/2 -translate-x-1/2 text-[8px] font-mono font-black text-cyan-400 whitespace-nowrap bg-slate-900/90 px-1.5 py-0.5 rounded-sm border border-cyan-500/30 z-10 shadow-[0_0_10px_rgba(34,211,238,0.15)] flex flex-col items-center justify-center">
-                                        <span>{item.count}</span>
-                                        <div className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 w-[1px] h-2.5 bg-cyan-500/40" />
-                                    </div>
-                                 )}
-                            </motion.div>
-                        </div>
-                        <div className="w-full relative h-[100px] xl:h-[120px] mt-3 shrink-0">
-                            <div className="absolute top-0 right-1/2 -translate-x-1.5 text-[6.5px] xl:text-[7.5px] font-mono font-black text-cyan-400 drop-shadow-[0_0_8px_rgba(34,211,238,0.4)] uppercase tracking-[0.2em] pointer-events-none whitespace-nowrap origin-top-right -rotate-[60deg]">
-                                {item.tactic}
+                                <span className="font-semibold text-white">{item.tactic}</span>
+                                <span className="text-slate-400"> · </span>
+                                {item.count.toLocaleString('en-US')} alert{item.count === 1 ? '' : 's'}
+                                {total > 0 && <span className="text-slate-400"> · {share < 0.1 && item.count > 0 ? '<0.1' : share.toFixed(1)}% of mapped alerts</span>}
                             </div>
                         </div>
+
+                        <span className={cn("text-right font-mono tabular-nums text-[12px]", item.count > 0 ? "text-slate-100 font-semibold" : "text-slate-500")}>
+                            {item.count.toLocaleString('en-US')}
+                        </span>
                     </div>
                 );
             })}
+            {total === 0 && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                    <span className="rounded-lg border border-white/10 bg-slate-900/80 px-3 py-1.5 text-[11px] text-slate-300">No alerts mapped to ATT&CK in this period</span>
+                </div>
+            )}
         </div>
     );
 };
@@ -398,17 +415,23 @@ const StatCard = ({ label, value, sub, color, tooltip, isLoading }: any) => (
 
 
 
-export const SOCStatistics: React.FC = () => {
+// The Rules mapping tool opens over the statistics as a sub-page (shown in the header's breadcrumb)
+export const RULES_MAPPING_TAB = 'RULES MAPPING';
+
+export const SOCStatistics: React.FC<{ subTab?: string | null; onSubTabChange?: (tab: string | null) => void }> = ({ subTab, onSubTabChange }) => {
+    const rulesMappingOpen = subTab === RULES_MAPPING_TAB;
     const { alerts } = useSocket();
     // REMOVED activeView state as we only have STATISTICS now
     
     // Global Time State
     const [timeFilter, setTimeFilter] = useState<'TODAY' | 'THIS_MONTH' | 'ALL' | 'CUSTOM'>('TODAY');
-    const [customRange, setCustomRange] = useState({ 
-        start: startOfDay(new Date()).toISOString().slice(0, 16), 
-        end: new Date().toISOString().slice(0, 16) 
+    // Local time, the format of the custom range's date fields
+    const [customRange, setCustomRange] = useState({
+        start: toLocalInput(startOfDay(new Date())),
+        end: toLocalInput(new Date())
     });
-    const [relativeTime, setRelativeTime] = useState({ d: '', h: '', m: '' });
+    // A "Last N <unit>" range, so the time field can name it (null for the other ranges)
+    const [relativeTime, setRelativeTime] = useState<RelativeTime>(null);
     const [monthlyNavigator, setMonthlyNavigator] = useState(new Date());
     const [serverKpis, setServerKpis] = useState<any>(null);
     const [loadingKpis, setLoadingKpis] = useState(false);
@@ -494,12 +517,15 @@ export const SOCStatistics: React.FC = () => {
 
     return (
         <div className="h-full w-full relative overflow-hidden flex flex-col">
-            <motion.div 
+            {/* Rules mapping replaces the statistics while open; the statistics stay mounted, so their
+                scroll position and time range are as they were on the way back */}
+            {rulesMappingOpen && <RulesMapping onBack={() => onSubTabChange?.(null)} />}
+            <motion.div
                 key="stats"
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -20 }}
-                className="flex-1 overflow-y-auto custom-scrollbar snap-y snap-mandatory scroll-smooth"
+                className={`flex-1 overflow-y-auto custom-scrollbar snap-y snap-mandatory scroll-smooth${rulesMappingOpen ? ' hidden' : ''}`}
             >
                 {/* SECTION 1: Standard Dashboard View */}
                         <section className="h-full min-h-full snap-start flex flex-col gap-4 p-5">
@@ -547,60 +573,6 @@ export const SOCStatistics: React.FC = () => {
                             </AnimatePresence>
 
                             <div className="flex items-center gap-4 ml-auto">
-                                {/* RELATIVE TIME INPUTS (VISIBLE) */}
-                                <div className="flex items-center bg-cyan-950/20 backdrop-blur-md border border-cyan-500/20 rounded-xl overflow-hidden h-7 px-0.5 shadow-inner">
-                                    {[
-                                        { k: 'd', label: 'DAYS' },
-                                        { k: 'h', label: 'HRS' },
-                                        { k: 'm', label: 'MIN' }
-                                    ].map((unit, i, arr) => (
-                                        <React.Fragment key={unit.k}>
-                                            <div className="flex items-center justify-center gap-1 px-2 group/unit hover:bg-cyan-400/5 transition-all h-full">
-                                                <input
-                                                    type="text"
-                                                    placeholder="0"
-                                                    value={relativeTime[unit.k as keyof typeof relativeTime]}
-                                                    onChange={(e) => {
-                                                        const val = e.target.value;
-                                                        const newRel = { ...relativeTime, [unit.k]: val };
-                                                        setRelativeTime(newRel);
-
-                                                        const d = parseInt(newRel.d || '0') || 0;
-                                                        const h = parseInt(newRel.h || '0') || 0;
-                                                        const m = parseInt(newRel.m || '0') || 0;
-
-                                                        if (d > 0 || h > 0 || m > 0) {
-                                                            const now = new Date();
-                                                            const start = new Date(now);
-                                                            start.setDate(start.getDate() - d);
-                                                            start.setHours(start.getHours() - h);
-                                                            start.setMinutes(start.getMinutes() - m);
-                                                            
-                                                            const getLocalISO = (date: Date) => {
-                                                                const offset = date.getTimezoneOffset() * 60000;
-                                                                return new Date(date.getTime() - offset).toISOString().slice(0, 16);
-                                                            };
-
-                                                            setCustomRange({
-                                                                start: getLocalISO(start),
-                                                                end: getLocalISO(now)
-                                                            });
-                                                            if (timeFilter !== 'CUSTOM') {
-                                                                setTimeFilter('CUSTOM');
-                                                            }
-                                                        }
-                                                    }}
-                                                    className="w-6 bg-transparent text-[10px] text-white font-mono text-center outline-none placeholder:text-cyan-500/20 group-focus-within/unit:scale-110 transition-transform"
-                                                />
-                                                <span className="text-[7.5px] font-black text-cyan-400/40 font-mono uppercase tracking-tighter group-focus-within/unit:text-cyan-400 transition-colors">
-                                                    {unit.label}
-                                                </span>
-                                            </div>
-                                            {i < arr.length - 1 && <div className="w-[1px] h-3 bg-cyan-500/10 shrink-0" />}
-                                        </React.Fragment>
-                                    ))}
-                                </div>
-
                                 <TimeFilterControl 
                                     timeFilter={timeFilter}
                                     setTimeFilter={setTimeFilter}
@@ -608,6 +580,8 @@ export const SOCStatistics: React.FC = () => {
                                     setCustomRange={setCustomRange}
                                     relativeTime={relativeTime}
                                     setRelativeTime={setRelativeTime}
+                                    month={monthlyNavigator}
+                                    setMonth={setMonthlyNavigator}
                                 />
                             </div>
                         </div>
@@ -666,7 +640,7 @@ export const SOCStatistics: React.FC = () => {
                                                 </div>
                                             </div>
                                         </div>
-                                        <p className="text-[9px] text-slate-500 font-mono mt-1.5 tracking-widest uppercase">Tactics & Techniques Mapping</p>
+                                        <p className="text-[10px] text-slate-400 font-mono mt-1.5 tracking-widest uppercase">Tactics & Techniques Mapping</p>
                                     </div>
                                     <button 
                                         onClick={() => matrixSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
@@ -688,7 +662,7 @@ export const SOCStatistics: React.FC = () => {
                     </section>
 
                     {/* SECTION 2: Full MITRE Framework View */}
-                    <section ref={matrixSectionRef} className="h-full min-h-full snap-start flex flex-col p-6 pt-0">
+                    <section ref={matrixSectionRef} className="h-full min-h-full snap-start flex flex-col px-5 pb-5">
                             <MitreMatrix 
                                 alerts={filteredAlerts} 
                                 timeFilter={timeFilter}
@@ -697,6 +671,9 @@ export const SOCStatistics: React.FC = () => {
                                 setCustomRange={setCustomRange}
                                 relativeTime={relativeTime}
                                 setRelativeTime={setRelativeTime}
+                                month={monthlyNavigator}
+                                setMonth={setMonthlyNavigator}
+                                onOpenRulesMapping={onSubTabChange ? () => onSubTabChange(RULES_MAPPING_TAB) : undefined}
                             />
                         </section>
                     </motion.div>

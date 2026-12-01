@@ -6,6 +6,7 @@ import { twMerge } from 'tailwind-merge';
 import { useSocAuth } from '../contexts/AuthContext';
 import { createPortal } from 'react-dom';
 import { apiBase } from '../config';
+import { ROLE_HINTS, ROLE_LABELS, roleLabelOf } from '../roles';
 
 function cn(...inputs: (string | undefined | null | false)[]) {
     return twMerge(clsx(inputs));
@@ -160,8 +161,13 @@ const UserPreviewPanel = ({ selectedUser }: { selectedUser: any }) => {
 };
 
 const getRoleStyle = (role: string) => {
+    // Administrator stands out: the only role with access to settings and users
+    if (role.includes('Administrator'))
+        return { badge: 'bg-amber-500/10 border-amber-400/40 text-amber-300', ring: 'border-amber-400/70', glow: 'rgba(251,191,36,0.35)', text: 'text-amber-300' };
     if (role.includes('Manager'))
         return { badge: 'bg-cyan-500/10 border-cyan-400/40 text-cyan-300', ring: 'border-cyan-400/70', glow: 'rgba(34,211,238,0.35)', text: 'text-cyan-300' };
+    if (role.includes('Developer'))
+        return { badge: 'bg-emerald-500/10 border-emerald-400/40 text-emerald-300', ring: 'border-emerald-400/70', glow: 'rgba(52,211,153,0.35)', text: 'text-emerald-300' };
     if (role.includes('L3'))
         return { badge: 'bg-violet-500/10 border-violet-400/40 text-violet-300', ring: 'border-violet-400/70', glow: 'rgba(167,139,250,0.35)', text: 'text-violet-300' };
     if (role.includes('L2'))
@@ -318,15 +324,32 @@ const BentoStatCard = ({ icon: Icon, label, value, subValue, color, children, cl
 };
 
 
-const CustomDropdown = ({ label, value, options, onChange }: { label: string, value: string, options: string[], onChange: (val: string) => void }) => {
+const CustomDropdown = ({ label, value, options, onChange, hints }: { label: string, value: string, options: string[], onChange: (val: string) => void, hints?: Record<string, string> }) => {
     const [isOpen, setIsOpen] = useState(false);
+    // Where the list opens: below the field unless the window has more room above it, never taller
+    // than the room on that side (it scrolls inside)
+    const buttonRef = useRef<HTMLButtonElement>(null);
+    const [placement, setPlacement] = useState<{ up: boolean; maxHeight: number }>({ up: false, maxHeight: 360 });
+    const toggle = () => {
+        if (!isOpen && buttonRef.current) {
+            const rect = buttonRef.current.getBoundingClientRect();
+            const margin = 16;
+            const below = window.innerHeight - rect.bottom - margin;
+            const above = rect.top - margin;
+            const wanted = Math.min(360, options.length * 64 + 16);
+            const up = below < wanted && above > below;
+            setPlacement({ up, maxHeight: Math.max(120, Math.min(wanted, up ? above : below)) });
+        }
+        setIsOpen(!isOpen);
+    };
 
     return (
         <div className={cn("relative space-y-2", isOpen ? "z-50" : "z-10")}>
             <label className="text-[10px] font-mono font-bold text-cyan-400 uppercase tracking-widest ml-1">{label}</label>
             <button
+                ref={buttonRef}
                 type="button"
-                onClick={() => setIsOpen(!isOpen)}
+                onClick={toggle}
                 className={cn(
                     "w-full bg-slate-950/50 border-2 border-slate-700/50 hover:border-cyan-500/50 focus:outline-none rounded-xl py-3 px-4 flex items-center justify-between transition-all",
                     isOpen && "border-cyan-500/50 shadow-[0_0_15px_rgba(6,182,212,0.1)]"
@@ -341,11 +364,15 @@ const CustomDropdown = ({ label, value, options, onChange }: { label: string, va
                     <>
                         <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
                         <motion.div
-                            initial={{ opacity: 0, y: -10, scale: 0.95 }}
+                            initial={{ opacity: 0, y: placement.up ? 10 : -10, scale: 0.95 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: -10, scale: 0.95 }}
+                            exit={{ opacity: 0, y: placement.up ? 10 : -10, scale: 0.95 }}
                             transition={{ duration: 0.2, ease: "easeOut" }}
-                            className="absolute top-full left-0 right-0 mt-2 z-50 bg-slate-950 backdrop-blur-2xl border border-cyan-500/50 rounded-2xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.8)] py-2"
+                            style={{ maxHeight: placement.maxHeight }}
+                            className={cn(
+                                "absolute left-0 right-0 z-50 bg-slate-950 backdrop-blur-2xl border border-cyan-500/50 rounded-2xl overflow-y-auto cyber-scrollbar shadow-[0_20px_50px_rgba(0,0,0,0.8)] py-2",
+                                placement.up ? "bottom-full mb-2" : "top-full mt-2"
+                            )}
                         >
                             {options.map((option) => (
                                 <button
@@ -356,17 +383,21 @@ const CustomDropdown = ({ label, value, options, onChange }: { label: string, va
                                         setIsOpen(false);
                                     }}
                                     className={cn(
-                                        "w-full px-4 py-3 flex items-center justify-between transition-colors text-left group",
+                                        "w-full px-4 flex items-center justify-between gap-3 transition-colors text-left group",
+                                        hints?.[option] ? "py-2.5" : "py-3",
                                         value === option ? "bg-cyan-500/10" : "hover:bg-white/5"
                                     )}
                                 >
-                                    <span className={cn(
-                                        "text-sm font-sans transition-colors",
-                                        value === option ? "text-cyan-400 font-bold" : "text-slate-400 group-hover:text-white"
-                                    )}>
-                                        {option}
+                                    <span className="min-w-0">
+                                        <span className={cn(
+                                            "block text-sm font-sans transition-colors",
+                                            value === option ? "text-cyan-400 font-bold" : "text-slate-400 group-hover:text-white"
+                                        )}>
+                                            {option}
+                                        </span>
+                                        {hints?.[option] && <span className="block mt-0.5 text-[11px] text-slate-500 leading-snug">{hints[option]}</span>}
                                     </span>
-                                    {value === option && <Check size={14} className="text-cyan-400" />}
+                                    {value === option && <Check size={14} className="text-cyan-400 shrink-0" />}
                                 </button>
                             ))}
                         </motion.div>
@@ -404,7 +435,7 @@ const ProvisionUserModal = ({ isOpen, onClose, onAdd }: { isOpen: boolean, onClo
         onClose();
     };
 
-    const roleOptions = ['SOC Manager', 'L3 SOC Analyst', 'L2 SOC Analyst', 'L1 SOC Analyst'];
+    const roleOptions = ROLE_LABELS;
 
     return (
         <AnimatePresence>
@@ -489,6 +520,7 @@ const ProvisionUserModal = ({ isOpen, onClose, onAdd }: { isOpen: boolean, onClo
                                 label="Assigned Role"
                                 value={role}
                                 options={roleOptions}
+                                hints={ROLE_HINTS}
                                 onChange={setRole}
                             />
 
@@ -559,7 +591,7 @@ const EditUserModal = ({ isOpen, user, onClose, onEdit }: { isOpen: boolean, use
         onClose();
     };
 
-    const roleOptions = ['SOC Manager', 'L3 SOC Analyst', 'L2 SOC Analyst', 'L1 SOC Analyst'];
+    const roleOptions = ROLE_LABELS;
 
     return (
         <AnimatePresence>
@@ -655,6 +687,7 @@ const EditUserModal = ({ isOpen, user, onClose, onEdit }: { isOpen: boolean, use
                                         label="Assigned Role"
                                         value={role}
                                         options={roleOptions}
+                                hints={ROLE_HINTS}
                                         onChange={setRole}
                                     />
                                 )}
@@ -788,28 +821,12 @@ export const UserManagement = () => {
                 const mappedUsers = data.map((u: any) => {
                     try {
                         const roles = u.roles || [];
-                        // 1. Try to get role from the 'title' field (sent by backend)
-                        let roleDisplay = (u.title && u.title.trim() && u.title !== 'Analyst') ? u.title : '';
-                        
-                        // 2. If title is generic or missing, derive from technical Keycloak roles
-                        if (!roleDisplay) {
-                            const socioRoles = roles.map((r: string) => r.toLowerCase());
-                            
-                            if (socioRoles.includes('soc_admin') || socioRoles.includes('admin') || socioRoles.includes('manager')) {
-                                roleDisplay = 'SOC Manager';
-                            } else if (socioRoles.includes('soc_analyst_l3')) {
-                                roleDisplay = 'L3 SOC Analyst';
-                            } else if (socioRoles.includes('soc_analyst_l2')) {
-                                roleDisplay = 'L2 SOC Analyst';
-                            } else if (socioRoles.includes('soc_analyst') || socioRoles.includes('analyst')) {
-                                roleDisplay = 'L1 SOC Analyst';
-                            } else if (u.title) {
-                                // Last resort fallback to the title sent by backend
-                                roleDisplay = u.title;
-                            } else {
-                                roleDisplay = 'SOC Analyst';
-                            }
-                        }
+                        // The role comes from the Keycloak roles, which decide what the user may do; the
+                        // saved title only when it is not a role name (or when no Nightshift role is set)
+                        const title = (u.title && u.title.trim() && u.title !== 'Analyst') ? u.title.trim() : '';
+                        const roleDisplay = (title && !ROLE_LABELS.includes(title))
+                            ? title
+                            : roleLabelOf(roles) || (roles.map((r: string) => r.toLowerCase()).includes('analyst') ? 'L1 SOC Analyst' : title || 'SOC Analyst');
                         const userName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.username || 'Unknown User';
 
                         let joinedDate = 'N/A';

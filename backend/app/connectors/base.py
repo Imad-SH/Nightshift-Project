@@ -117,6 +117,11 @@ class SiemConnector(Connector):
         """Nightshift-wide alert id. Prefixed so ids from different SIEMs never collide."""
         return f"{self.id}:{native_id}"
 
+    def alert_link(self, raw: Dict[str, Any], timestamp: Optional[datetime], config: Dict[str, Any]) -> Optional[str]:
+        """Browser link opening this alert in the SIEM's own interface; None when it cannot be built
+        (not supported, the SIEM's web address not set, or an alert the SIEM never had)."""
+        return None
+
     def sample_event(self) -> Dict[str, Any]:
         """A realistic event in this SIEM's format, for the "Send test alert" button."""
         raise NotImplementedError
@@ -130,6 +135,10 @@ class SiemConnector(Connector):
         return TestResult(True, "This source pushes alerts to Nightshift; there is no API to call.")
 
 
+CASE_OPEN = "open"
+CASE_CLOSED = "closed"
+
+
 class SoarConnector(Connector):
     kind = "soar"
 
@@ -138,4 +147,10 @@ class SoarConnector(Connector):
 
     def case_link(self, case_id: str, config: Dict[str, Any]) -> Optional[str]:
         """Browser link to a case, for cases created before links were stored."""
+        return None
+
+    async def case_status(self, case_id: str, config: Dict[str, Any]) -> Optional[str]:
+        """Whether the case an escalation created is still being worked on: CASE_OPEN or CASE_CLOSED
+        (a case deleted in the SOAR counts as closed). None when it cannot be told (not supported,
+        SOAR unreachable): the last known status is kept."""
         return None

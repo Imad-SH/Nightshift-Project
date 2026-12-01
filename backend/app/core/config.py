@@ -99,6 +99,12 @@ class Settings(BaseSettings):
     local_agent1_model: Optional[str] = None
     local_agent3_model: Optional[str] = None
 
+    # Statistics > Rules mapping: the model that suggests ATT&CK techniques for untagged rules, set in LLM
+    # Settings next to the agents (one per environment, like them). Empty means Agent-03's model.
+    rules_mapping_model: Optional[str] = None
+    local_rules_mapping_model: Optional[str] = None
+    rules_mapping_prompt: Optional[str] = None
+
     # External CTI Settings
     virustotal_api_key: Optional[str] = None
     urlscan_api_key: Optional[str] = None

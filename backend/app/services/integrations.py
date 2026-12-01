@@ -197,6 +197,19 @@ class AlreadyEscalated(Exception):
         self.case_system, self.case_id = case_system, case_id
 
 
+def siem_link(alert: AlertModel) -> Optional[str]:
+    """Link opening the alert in its SIEM's own interface (the Wazuh dashboard), for alerts the SIEM
+    has: received from it or imported from it by hand (imports are Wazuh alerts); never the ones
+    made by "Send test alert"."""
+    system = alert.source_system or "wazuh"
+    if system == "test":
+        return None
+    connector = registry.SIEM.get("wazuh" if system == "manual" else system)
+    if connector is None:
+        return None
+    return connector.alert_link(alert.raw_data or {}, alert.timestamp, config_for(connector))
+
+
 def case_link(alert: AlertModel) -> Optional[str]:
     if alert.case_url:
         return alert.case_url
@@ -206,9 +219,25 @@ def case_link(alert: AlertModel) -> Optional[str]:
     return None
 
 
+SYSTEM_ESCALATION = "System"
+
+
+def escalation_fields(alert: Optional[AlertModel]) -> Dict[str, Any]:
+    """Who escalated an alert, when, and whether its case is still open, as sent to the UI."""
+    if alert is None:
+        return {}
+    return {
+        "escalated_by": alert.escalated_by,
+        "escalated_by_user": alert.escalated_by_user,
+        "escalated_at": alert.escalated_at.isoformat() if alert.escalated_at else None,
+        "case_status": alert.case_status,
+    }
+
+
 async def escalate(db: AsyncSession, request: EscalationRequest,
-                   connector: Optional[SoarConnector] = None) -> EscalationResult:
-    """Send an alert to the SOAR (the active one unless given) and record the case on the alert."""
+                   connector: Optional[SoarConnector] = None, by: Optional[Dict[str, Any]] = None) -> EscalationResult:
+    """Send an alert to the SOAR (the active one unless given) and record the case on the alert.
+    by: the analyst who asked for it ({"username", "name"}); None for automatic escalation."""
     connector = connector or active_soar()
     if connector is None:
         raise LookupError("No case-management system is active. Choose one under Integrations.")
@@ -233,6 +262,12 @@ async def escalate(db: AsyncSession, request: EscalationRequest,
             alert.thehive_id = result.case_id
         elif connector.id == "flowintel" and result.case_id:
             alert.flowintel_id = f"FI-{result.case_id}"
+        alert.escalated_by = (by or {}).get("name") or SYSTEM_ESCALATION
+        alert.escalated_by_user = (by or {}).get("username")
+        alert.escalated_at = datetime.now(timezone.utc)
+        # A new case is open; the case status check follows it from there (app/services/case_status.py)
+        alert.case_status = "open"
+        alert.case_checked_at = None
         await db.commit()
 
     from app.core.socket import sio
@@ -241,6 +276,7 @@ async def escalate(db: AsyncSession, request: EscalationRequest,
         "node": "responder",
         "log": f"✓ Escalated to {connector.name}" + (f" (case {result.case_id})" if result.case_id else ""),
         **case_fields(connector.id, result.case_id, result.case_url),
+        **escalation_fields(alert),
     })
     return result
 

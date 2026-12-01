@@ -3,9 +3,10 @@ import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useSocAuth } from '../contexts/AuthContext';
-import { User, Info, Webhook, Briefcase } from 'lucide-react';
+import { Info, Webhook, Briefcase } from 'lucide-react';
 import { BRAND } from '../brand';
 import { soarInfo } from '../soar';
+import { TeamPresence, UserMenu } from './Presence';
 import type { AppTab } from '../types';
 
 export function cn(...inputs: (string | undefined | null | false)[]) {
@@ -38,9 +39,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ wazuhStatus, thehiveStatus
     const isWazuhSiem = siemId === 'wazuh';
     const siemLabel = isWazuhSiem ? 'WAZUH' : 'WEBHOOK SOURCE';
     
-    const { user, isSocAdmin, userTitle } = useSocAuth();
+    const { user } = useSocAuth();
     const [isHovered, setIsHovered] = useState(false);
-    const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
     // The SOAR escalations go to, as chosen by an admin under Integrations
     const effectiveSoar = activeSoar;
     const soar = soarInfo(effectiveSoar);
@@ -121,7 +121,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ wazuhStatus, thehiveStatus
 
                 {/* RIGHT: User & Status */}
                 <div className="flex items-center gap-4">
-                    
+
+                    {/* SHARED SESSIONS: who else is online */}
+                    <TeamPresence />
+
                     <div className="hidden md:flex flex-col items-end">
                         <span className="text-[11px] font-medium text-cyan-400/80">
                             Good {greeting},
@@ -131,55 +134,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ wazuhStatus, thehiveStatus
                         </span>
                     </div>
 
-                    {/* USER PROFILE DROPDOWN */}
-                    <div 
-                        className="relative"
-                        onMouseEnter={() => setIsUserMenuOpen(true)}
-                        onMouseLeave={() => setIsUserMenuOpen(false)}
-                    >
-                        <button
-                            onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                            className={cn(
-                                "flex items-center gap-2.5 px-4 py-2 rounded-md border transition-all duration-300",
-                                isUserMenuOpen 
-                                    ? "bg-cyan-500/20 border-cyan-400 shadow-[0_0_15px_rgba(34,211,238,0.3)]" 
-                                    : "bg-cyan-950/40 border-cyan-500/30 hover:border-cyan-400/60"
-                            )}
-                        >
-                            <User size={13} className="text-cyan-400" />
-                            <span className="text-[11.5px] font-mono font-bold text-cyan-100 tracking-widest uppercase leading-none">
-                                 {userTitle || (isSocAdmin ? 'SOC MANAGER' : 'DETERMINING...') }
-                            </span>
-                        </button>
-
-                        <AnimatePresence>
-                            {isUserMenuOpen && (
-                                <>
-                                    {/* Overlay to close menu */}
-                                    <div className="fixed inset-0 z-[-1]" onClick={() => setIsUserMenuOpen(false)} />
-                                    
-                                    <motion.div
-                                        initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                                        exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                                        className="absolute top-full right-0 pt-3 z-[1001] w-56"
-                                    >
-                                        <div className="bg-cyan-950/90 backdrop-blur-3xl border-2 border-cyan-500/40 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.6)] p-2 overflow-hidden relative">
-                                            <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-cyan-400/40 to-transparent" />
-                                            
-                                            <div className="px-3 py-2 mb-1">
-                                                <div className="text-[9px] font-mono text-cyan-500/60 uppercase tracking-widest">Signed in as</div>
-                                                <div className="text-xs font-mono font-bold text-cyan-100 truncate">{user?.email || userName}</div>
-                                            </div>
-
-
-
-                                        </div>
-                                    </motion.div>
-                                </>
-                            )}
-                        </AnimatePresence>
-                    </div>
+                    {/* YOU: avatar with your status; the card has your name, email, role, status and message */}
+                    <UserMenu />
 
                     <div className="h-5 w-[1px] bg-cyan-500/20" />
 

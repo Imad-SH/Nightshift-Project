@@ -26,8 +26,8 @@ export interface AlertFacts {
 }
 
 // Keys added by Nightshift itself or by export envelopes: not part of the alert
-const INTERNAL_KEYS = new Set(['ai_status', 'ai_analysis_results', 'verdict', 'graph_layout', 'last_updated',
-    '_injected_by', '_injected_at', 'highlight', 'sort', '_score', '_version', '_index', '_id', 'fields']);
+const INTERNAL_KEYS = new Set(['ai_status', 'ai_analysis_results', 'verdict', 'graph_layout', 'last_updated', 'ai_run',
+    '_injected_by', '_injected_by_user', '_injected_at', 'highlight', 'sort', '_score', '_version', '_index', '_id', 'fields']);
 
 /** The alert itself, unwrapped from an OpenSearch export (`_source`) when it was imported that way. */
 export function alertBody(raw: any): any {

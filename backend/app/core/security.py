@@ -105,19 +105,28 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     payload = verify_jwt(token)
     return payload
 
+# The Administrator role (and its older names): every function, including settings, integrations and
+# users. SOC Manager (soc_manager), Developer (soc_developer) and the L1-L3 analysts have the
+# analyst functions only.
+ADMIN_ROLES = {"soc_admin", "admin", "administrator"}
+
+
+def is_admin(roles) -> bool:
+    """Admin access comes from roles only (never from the account name)."""
+    return any(str(r).lower() in ADMIN_ROLES for r in roles or [])
+
+
 def require_role(required_role: str):
     def role_checker(user: Dict[str, Any] = Depends(get_current_user)):
         realm_access = user.get("realm_access", {})
         roles = realm_access.get("roles", [])
 
-        # Admin access comes from roles only (never from the account name)
-        is_admin = "admin" in roles or "soc_manager" in roles or "soc_admin" in roles
-
-        # If the endpoint requested an admin role and we are an admin, auto-pass
-        if required_role in ["soc_admin", "soc_manager", "admin"] and is_admin:
+        # Administrators can do everything
+        if is_admin(roles):
             return user
 
-        if required_role not in roles and not is_admin:
+        # An administrative function is for administrators only; anything else needs that role
+        if required_role in ADMIN_ROLES or required_role not in roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"User does not have required role: {required_role}"

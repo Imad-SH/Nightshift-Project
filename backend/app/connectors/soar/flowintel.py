@@ -1,7 +1,10 @@
 """Flowintel: open-source case management (escalations become Flowintel cases)."""
 from typing import Any, Dict, Optional
 
-from app.connectors.base import ConnectorField, EscalationRequest, EscalationResult, SoarConnector, TestResult
+import httpx
+
+from app.connectors.base import (CASE_CLOSED, CASE_OPEN, ConnectorField, EscalationRequest, EscalationResult,
+                                 SoarConnector, TestResult)
 from app.services.flowintel_service import FlowintelService
 
 
@@ -51,3 +54,20 @@ class FlowintelConnector(SoarConnector):
     def case_link(self, case_id: str, config: Dict[str, Any]) -> Optional[str]:
         url = (config.get("flowintel_url") or "").rstrip("/")
         return f"{url}/case/{case_id}" if url and case_id else None
+
+    async def case_status(self, case_id: str, config: Dict[str, Any]) -> Optional[str]:
+        """A Flowintel case is closed once it is marked completed (GET /api/case/<id> gives
+        "completed"); a deleted case counts as closed."""
+        if not self.is_configured(config) or not case_id:
+            return None
+        service = _service(config)
+        try:
+            async with httpx.AsyncClient(verify=service.verify_tls, timeout=10.0) as client:
+                response = await client.get(f"{service.url}/api/case/{case_id}", headers=service.headers)
+                if response.status_code == 404:
+                    # Flowintel's own answer for a missing case, not a wrong URL
+                    return CASE_CLOSED if response.json().get("message") == "Case not found" else None
+                response.raise_for_status()
+                return CASE_CLOSED if response.json().get("completed") else CASE_OPEN
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None

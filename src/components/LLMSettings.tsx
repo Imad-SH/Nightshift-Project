@@ -67,7 +67,11 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
         agent3Prompt: '',
         localUrl: 'http://localhost:11434/v1/',
         localAgent1Model: 'llama3',
-        localAgent3Model: 'llama3'
+        localAgent3Model: 'llama3',
+        // Statistics > Rules mapping (empty = Agent-03's model)
+        rulesMappingModel: '',
+        rulesMappingPrompt: '',
+        localRulesMappingModel: ''
     });
 
     const handleSaveGateway = async () => {
@@ -179,7 +183,10 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                         agent3Prompt: data.agent3_prompt || prev.agent3Prompt,
                         localUrl: data.local_base_url || prev.localUrl,
                         localAgent1Model: data.local_agent1_model || prev.localAgent1Model,
-                        localAgent3Model: data.local_agent3_model || prev.localAgent3Model
+                        localAgent3Model: data.local_agent3_model || prev.localAgent3Model,
+                        rulesMappingModel: data.rules_mapping_model ?? prev.rulesMappingModel,
+                        rulesMappingPrompt: data.rules_mapping_prompt ?? prev.rulesMappingPrompt,
+                        localRulesMappingModel: data.local_rules_mapping_model ?? prev.localRulesMappingModel
                     }));
 
                     if (data.ai_architecture) {
@@ -259,6 +266,9 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
             { key: 'local_base_url', value: configData.localUrl },
             { key: 'local_agent1_model', value: configData.localAgent1Model },
             { key: 'local_agent3_model', value: configData.localAgent3Model },
+            { key: 'rules_mapping_model', value: configData.rulesMappingModel },
+            { key: 'rules_mapping_prompt', value: configData.rulesMappingPrompt },
+            { key: 'local_rules_mapping_model', value: configData.localRulesMappingModel },
             { key: 'ai_architecture', value: arch }
         ];
 
@@ -728,7 +738,9 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                     <div className="space-y-8">
                                         {[
                                             { id: 'agent1', label: 'Agent-01', sub: 'IoC Extraction' },
-                                            { id: 'agent3', label: 'Agent-03', sub: 'Analysis & Final Verdict' }
+                                            { id: 'agent3', label: 'Agent-03', sub: 'Analysis & Final Verdict' },
+                                            // Statistics > Rules mapping: suggests ATT&CK techniques for imported rules; empty = Agent-03's model
+                                            { id: 'rulesMapping', label: 'Rules mapping', sub: 'ATT&CK suggestions for imported rules' }
                                         ].map((ag) => {
                                             const currentModelValue = arch === 'API' 
                                                 ? configData[`${ag.id}Model` as keyof typeof configData]
@@ -748,7 +760,9 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                             const dynamicModels = fetchedModels[ag.id]?.map(m => ({ value: m, label: m.split('/').pop() || m }));
                                             const allModels = isFetchingThis ? [] : (dynamicModels?.length ? dynamicModels : fallbackModels);
                                             const searchTerm = (modelSearch[ag.id] || '').toLowerCase();
-                                            const models = searchTerm ? allModels.filter(m => m.label.toLowerCase().includes(searchTerm)) : allModels;
+                                            const filtered = searchTerm ? allModels.filter(m => m.label.toLowerCase().includes(searchTerm)) : allModels;
+                                            // Rules mapping can follow Agent-03 (no model of its own)
+                                            const models = ag.id === 'rulesMapping' && !searchTerm && !isFetchingThis ? [{ value: '', label: 'Same as Agent-03' }, ...filtered] : filtered;
                                             const currentModel = allModels.find(m => m.value === currentModelValue) || (currentModelValue ? { value: currentModelValue as string, label: (currentModelValue as string).split('/').pop() || currentModelValue as string } : null);
 
                                             return (
@@ -790,7 +804,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                                                             setConfigData({...configData, [localKey]: e.target.value});
                                                                         }}
                                                                         className="bg-transparent text-[11px] font-black text-white uppercase tracking-widest outline-none placeholder:text-white/20 flex-1"
-                                                                        placeholder="ENTER MODEL NAME (e.g. llama3)..."
+                                                                        placeholder={ag.id === 'rulesMapping' ? "SAME AS AGENT-03 (LEAVE EMPTY)" : "ENTER MODEL NAME (e.g. llama3)..."}
                                                                     />
                                                                 </div>
                                                             ) : (
@@ -821,7 +835,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                                                                     {fetchingModels === ag.id ? <Loader2 size={14} className="animate-spin" /> : <Bot size={14} />}
                                                                                 </span>
                                                                                 <span className="text-[11px] font-black text-white uppercase tracking-widest">
-                                                                                    {currentModel?.label || "Select Model"}
+                                                                                    {currentModel?.label || (ag.id === 'rulesMapping' ? 'Same as Agent-03' : "Select Model")}
                                                                                 </span>
                                                                             </div>
                                                                             <ChevronDown className="text-emerald-500 transition-transform duration-300" size={16} />
@@ -883,7 +897,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                                         <textarea
                                                             value={configData[`${ag.id}Prompt` as keyof typeof configData] || ''}
                                                             onChange={(e) => setConfigData({...configData, [`${ag.id}Prompt`]: e.target.value})}
-                                                            placeholder="Provide additional context or instructions for this agent to use in its system prompt."
+                                                            placeholder={ag.id === 'rulesMapping' ? "Extra instructions for mapping detection rules to ATT&CK, for example your SIEM's naming conventions." : "Provide additional context or instructions for this agent to use in its system prompt."}
                                                             className="w-full h-40 bg-emerald-950/80 border border-emerald-500/40 rounded-2xl p-6 text-xs font-mono text-emerald-100/70 focus:outline-none focus:border-emerald-400 custom-scrollbar resize-none leading-relaxed transition-all"
                                                         />
                                                     </div>

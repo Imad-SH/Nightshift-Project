@@ -34,6 +34,15 @@ async def _load_saved_state() -> None:
     except Exception as e:
         print(f"⚠️ [Settings] Startup load failed: {e}")
 
+    # Owners of private imports, so live events about them reach their owner only
+    try:
+        from app.core import visibility
+        from app.core.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as db:
+            await visibility.load(db)
+    except Exception as e:
+        print(f"⚠️ [Visibility] Startup load failed: {e}")
+
 
 _database_retry_task = None
 
@@ -93,6 +102,9 @@ async def lifespan(app: FastAPI):
 
     # Start Health Monitor
     integrations.start_monitor()
+    # Follow whether escalated alerts' cases are still open in the SOAR
+    from app.services import case_status
+    case_status.start()
     # Keep MITRE ATT&CK up to date with MITRE's releases (daily check)
     from app.services import mitre_service
     mitre_service.start_updater()

@@ -174,11 +174,34 @@ def _bundle_version(stix_data: Dict[str, Any]) -> Dict[str, Optional[str]]:
             "released": (collection or matrix_obj or {}).get("modified")}
 
 
+def build_revoked(stix_data: Dict[str, Any]) -> Dict[str, str]:
+    """
+    Retired technique IDs and the ID that replaced each one (MITRE's "revoked-by" relationships):
+    SIEM rules written for older releases still carry them (ATT&CK v20 replaced T1562.001 with T1685).
+    """
+    objects = stix_data.get("objects", [])
+    by_ref = {o.get("id"): o for o in objects if o.get("type") == "attack-pattern"}
+    revoked: Dict[str, str] = {}
+    for rel in objects:
+        if rel.get("type") != "relationship" or rel.get("relationship_type") != "revoked-by":
+            continue
+        old, new = by_ref.get(rel.get("source_ref")), by_ref.get(rel.get("target_ref"))
+        if old and new and _attack_id(old) and _attack_id(new):
+            revoked[_attack_id(old)] = _attack_id(new)
+    return revoked
+
+
+def revoked_ids() -> Dict[str, str]:
+    """Retired technique ID -> its replacement, for the ATT&CK version in use."""
+    return _cache["info"].get("revoked") or {}
+
+
 def _parse_file(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     with open(path, "r", encoding="utf-8") as f:
         stix_data = json.load(f)
     matrix = build_matrix(stix_data)
     info = _bundle_version(stix_data)
+    info["revoked"] = build_revoked(stix_data)
     info["version"] = info["version"] or _read_meta(path).get("version")
     base = {t["t_code"] for tactic in matrix for t in tactic["techniques"]}
     subs = {s["t_code"] for tactic in matrix for t in tactic["techniques"] for s in t["subtechniques"]}

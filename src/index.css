@@ -1278,3 +1278,72 @@ custom-scrollbar::-webkit-scrollbar-thumb:hover {
     box-shadow: 0 0 20px rgba(34, 211, 238, 1), inset 0 0 5px rgba(255, 255, 255, 0.8);
     z-index: 30; /* Bring hovered thumb to front */
 }
+
+/* === Alert card selection: "target lock" (LiveAlertStream) ===
+   The selected card: its corner brackets lock on and a light accent edge and glow appear, the same for
+   every severity, then everything stays still (no looping motion: analysts look at this list for hours). */
+.alert-lock {
+    position: absolute;
+    inset: -1px;
+    border-radius: calc(0.75rem + 1px);
+    pointer-events: none;
+    box-shadow:
+        0 0 0 1px rgb(var(--accent-400) / 0.2),
+        0 0 14px -6px rgb(var(--accent-400) / 0.35);
+    animation: alert-lock-in 0.3s ease-out both;
+}
+
+/* The glow fades in once when the card is selected (no looping motion) */
+@keyframes alert-lock-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .alert-lock { animation: none; }
+}
+
+/* A chart tooltip arrives with a short rise and fade, then glides between marks (Rules mapping) */
+.tip-rise {
+    animation: tip-rise 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+    transition: left 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes tip-rise {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .tip-rise { animation: none; transition: none; }
+}
+
+.alert-lock-bracket--locked {
+    filter: drop-shadow(0 0 3px rgb(var(--accent-400) / 0.55));
+}
+
+/* === Alert Details overview layout (AlertDetails) ===
+   Key facts with the raw log under them on the left, Rule & source on the right across both rows,
+   so whichever side is shorter stretches and no gap opens under a short card. One column on narrow
+   screens, in reading order: facts, rule, raw log. */
+.alert-overview-grid {
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "facts" "rule" "log";
+}
+
+.alert-overview-grid--no-log {
+    grid-template-areas: "facts" "rule";
+}
+
+@media (min-width: 1024px) {
+    .alert-overview-grid {
+        grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+        grid-template-rows: auto 1fr;
+        grid-template-areas: "facts rule" "log rule";
+    }
+
+    .alert-overview-grid--no-log {
+        grid-template-rows: auto;
+        grid-template-areas: "facts rule";
+    }
+}

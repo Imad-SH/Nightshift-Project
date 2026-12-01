@@ -2,6 +2,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import desc
 from app.models.alert import AlertModel
+from app.core.visibility import visible_to
 from typing import List, Optional
 from datetime import datetime, timezone
 import json
@@ -28,26 +29,32 @@ class AlertService:
             verdict=alert_data.get('verdict'),
             raw_data=actual_raw,
             source_system=alert_data.get('source_system') or 'wazuh',
+            visibility=alert_data.get('visibility') or 'public',
+            owner=alert_data.get('owner'),
         )
         db.add(db_alert)
         await db.commit()
         await db.refresh(db_alert)
         return db_alert
 
+    # The list and statistics queries below take the signed-in username as viewer: they return the
+    # public alerts and that analyst's own private imports (none of anyone's without a viewer)
+
     @staticmethod
-    async def get_alerts(db: AsyncSession, limit: int = 200, skip: int = 0) -> List[AlertModel]:
+    async def get_alerts(db: AsyncSession, limit: int = 200, skip: int = 0, viewer: Optional[str] = None) -> List[AlertModel]:
         """Get recent alerts with pagination support"""
         result = await db.execute(
-            select(AlertModel).order_by(AlertModel.timestamp.desc()).offset(skip).limit(limit)
+            select(AlertModel).where(visible_to(viewer)).order_by(AlertModel.timestamp.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
     @staticmethod
-    async def get_alerts_since(db: AsyncSession, start_time: datetime, limit: int = 200, skip: int = 0) -> List[AlertModel]:
+    async def get_alerts_since(db: AsyncSession, start_time: datetime, limit: int = 200, skip: int = 0, viewer: Optional[str] = None) -> List[AlertModel]:
         """Get alerts since a specific timestamp with offset pagination support"""
         result = await db.execute(
             select(AlertModel)
             .where(AlertModel.timestamp >= start_time)
+            .where(visible_to(viewer))
             .order_by(AlertModel.timestamp.desc())
             .offset(skip)
             .limit(limit)
@@ -55,12 +62,13 @@ class AlertService:
         return result.scalars().all()
 
     @staticmethod
-    async def get_alerts_between(db: AsyncSession, start_time: datetime, end_time: datetime, limit: int = 200, skip: int = 0) -> List[AlertModel]:
+    async def get_alerts_between(db: AsyncSession, start_time: datetime, end_time: datetime, limit: int = 200, skip: int = 0, viewer: Optional[str] = None) -> List[AlertModel]:
         """Get alerts explicitly between two timestamps"""
         result = await db.execute(
             select(AlertModel)
             .where(AlertModel.timestamp >= start_time)
             .where(AlertModel.timestamp <= end_time)
+            .where(visible_to(viewer))
             .order_by(AlertModel.timestamp.desc())
             .offset(skip)
             .limit(limit)
@@ -367,19 +375,24 @@ class AlertService:
         return False
 
     @staticmethod
-    async def update_ai_results(db: AsyncSession, wazuh_id: str, node_results: dict, status: str = 'completed', verdict: Optional[str] = None, clear_verdict: bool = False):
-        """Persist AI analysis results into raw_data with defensive merging"""
+    async def update_ai_results(db: AsyncSession, wazuh_id: str, node_results: dict, status: str = 'completed', verdict: Optional[str] = None, clear_verdict: bool = False, run: Optional[dict] = None):
+        """Persist AI analysis results into raw_data with defensive merging.
+        run, when given, records who started (or stopped) the analysis: raw_data['ai_run']."""
         from sqlalchemy import select
         from sqlalchemy.orm.attributes import flag_modified
         
+        # FOR UPDATE: raw_data is read, changed and written back whole, so concurrent writers (the
+        # graph saves while a scan is on screen, a stop) must take turns or one undoes the other
         result = await db.execute(
-            select(AlertModel).where(AlertModel.wazuh_id == wazuh_id)
+            select(AlertModel).where(AlertModel.wazuh_id == wazuh_id).with_for_update()
         )
         db_alert = result.scalar_one_or_none()
         if db_alert:
             current_raw = dict(db_alert.raw_data) if db_alert.raw_data else {}
             current_raw['ai_status'] = status
-            
+            if run is not None:
+                current_raw['ai_run'] = run
+
             if status in ['running', 'extracting', 'investigating', 'judging']:
                 db_alert.status = 'investigating'
             elif status == 'completed':
@@ -412,8 +425,10 @@ class AlertService:
         from sqlalchemy import select
         from sqlalchemy.orm.attributes import flag_modified
         
+        # FOR UPDATE, as in update_ai_results: without it a graph save that read raw_data just before a
+        # stop wrote it put the old copy back (the stop's ai_run.stopped_by and ai_status were lost)
         result = await db.execute(
-            select(AlertModel).where(AlertModel.wazuh_id == wazuh_id)
+            select(AlertModel).where(AlertModel.wazuh_id == wazuh_id).with_for_update()
         )
         db_alert = result.scalars().first()
         if db_alert:
@@ -473,12 +488,12 @@ class AlertService:
         return count
 
     @staticmethod
-    async def get_severity_distribution(db: AsyncSession, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None) -> dict:
+    async def get_severity_distribution(db: AsyncSession, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None, viewer: Optional[str] = None) -> dict:
         """Aggregate all alerts from the DB into severity bins for statistical analysis"""
         from sqlalchemy import func
-        
-        query = select(AlertModel.rule_level, func.count(AlertModel.id))
-        
+
+        query = select(AlertModel.rule_level, func.count(AlertModel.id)).where(visible_to(viewer))
+
         if start_time:
             query = query.where(AlertModel.timestamp >= start_time)
         if end_time:
@@ -505,12 +520,12 @@ class AlertService:
         return stats
 
     @staticmethod
-    async def get_mitre_distribution(db: AsyncSession, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None) -> List[dict]:
+    async def get_mitre_distribution(db: AsyncSession, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None, viewer: Optional[str] = None) -> List[dict]:
         """Aggregate alerts into MITRE ATT&CK tactics distribution"""
         from sqlalchemy import func
         from app.models.alert import AlertModel
-        
-        query = select(AlertModel.raw_data)
+
+        query = select(AlertModel.raw_data).where(visible_to(viewer))
         if start_time:
             query = query.where(AlertModel.timestamp >= start_time)
         if end_time:
@@ -540,7 +555,7 @@ class AlertService:
         return [{"tactic": k, "count": v} for k, v in tactics_map.items()]
 
     @staticmethod
-    async def get_kpi_stats(db: AsyncSession, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None) -> dict:
+    async def get_kpi_stats(db: AsyncSession, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None, viewer: Optional[str] = None) -> dict:
         """Calculate high-level KPIs for a given timeframe across the entire DB dataset"""
         from sqlalchemy import func, case
         from app.models.alert import AlertModel
@@ -559,8 +574,8 @@ class AlertService:
             # Real threats a security control already stopped: analyzed, but not false positives
             # ("Blocked" was the first name of this verdict)
             func.count(case((func.lower(AlertModel.verdict).in_(['already blocked', 'blocked']), 1))).label('blocked_count')
-        )
-        
+        ).where(visible_to(viewer))
+
         if start_time:
             query = query.where(AlertModel.timestamp >= start_time)
         if end_time:
@@ -575,7 +590,7 @@ class AlertService:
             rate = round((res.fp_count / res.analyzed_count) * 100, 1)
             
         # Get Dominant Vector (Recalculate accurately from the MITRE distribution logic)
-        mitre_stats = await AlertService.get_mitre_distribution(db, start_time, end_time)
+        mitre_stats = await AlertService.get_mitre_distribution(db, start_time, end_time, viewer)
         sorted_mitre = sorted(mitre_stats, key=lambda x: x['count'], reverse=True)
         
         dominant = sorted_mitre[0] if sorted_mitre else {"tactic": None, "count": 0}

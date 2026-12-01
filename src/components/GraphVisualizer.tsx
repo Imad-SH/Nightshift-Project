@@ -6,9 +6,11 @@ import '@xyflow/react/dist/style.css';
 import { useSocket } from '../hooks/useSocket';
 import { cn } from './DashboardLayout';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Info, Loader2, Link as LinkIcon, Undo2, ExternalLink, Server, Database, AlertTriangle } from 'lucide-react';
-import type { Alert, SocketEvent } from '../types';
+import { Info, Loader2, Link as LinkIcon, Undo2, ExternalLink, Server, Database, AlertTriangle, Maximize2, Minimize2 } from 'lucide-react';
+import type { Alert, SocketEvent, ScanRun } from '../types';
 import { AlertDetails } from './AlertDetails';
+import { Avatar, AvatarStack } from './Presence';
+import { namesText, runLabel, runTime, useAlertViewers, useMyUsername } from '../utils/presence';
 import { StandbyState } from './StandbyState';
 
 // Graph line colour. Saved graphs keep the colour of the version that drew them, so older accent
@@ -47,6 +49,33 @@ const getIocTypeStyle = (ioc: string): { label: string; badge: string; rowIdle: 
     if (c.includes('.') && !c.includes(' '))
         return { label: 'DOMAIN', badge: 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300', rowIdle: 'bg-emerald-500/[0.06] border-emerald-500/20 hover:border-emerald-500/40 hover:bg-emerald-500/10', rowSelected: 'bg-emerald-500/10 border-emerald-400/60 shadow-[0_0_24px_rgba(16,185,129,0.15)]', glow: 'bg-emerald-400' };
     return { label: 'IOC', badge: 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300', rowIdle: 'bg-cyan-500/[0.06] border-cyan-500/20 hover:border-cyan-500/40 hover:bg-cyan-500/10', rowSelected: 'bg-cyan-500/10 border-cyan-400/60 shadow-[0_0_24px_rgba(34,211,238,0.15)]', glow: 'bg-cyan-400' };
+};
+
+// What an extracted observable is, for its row in the observables popup. An IP is "IP" whatever the AI
+// called it; otherwise the AI's precise type ("Correlation ID", "Operation Name"), then its label, but
+// never the list's category ("System", "Network"): the popup's title already says that. Without
+// either, the value's own form (URL, email, hash, GUID...); null shows the value alone
+const GENERIC_KINDS = new Set(['system', 'systems', 'network', 'networks', 'user', 'users', 'identity', 'identities',
+    'file', 'files', 'unknown', 'unknown artifact', 'network indicator', 'legacy_wrap', 'ioc', 'artifact', 'observable', 'indicator', 'other']);
+const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+const MAC = /^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i;
+const observableKind = (item: any): string | null => {
+    const value = String(item && typeof item === 'object' ? item.value ?? '' : item ?? '').trim();
+    if (MAC.test(value)) return 'MAC address';
+    if (IPV4.test(value) || (/^[0-9a-f:]+$/i.test(value) && value.split(':').length > 2)) return 'IP';
+    if (item && typeof item === 'object') {
+        for (const name of [item.type, item.label]) {
+            if (typeof name === 'string' && name.trim() && !GENERIC_KINDS.has(name.trim().toLowerCase())) return name.trim();
+        }
+    }
+    if (/^https?:\/\//i.test(value)) return 'URL';
+    if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(value)) return 'Email';
+    if (/^[a-f0-9]{64}$/i.test(value)) return 'SHA-256';
+    if (/^[a-f0-9]{40}$/i.test(value)) return 'SHA-1';
+    if (/^[a-f0-9]{32}$/i.test(value)) return 'MD5';
+    if (/^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i.test(value)) return 'GUID';
+    if (/^HK(EY_[A-Z_]+|LM|CU|U|CR|CC)\\/i.test(value)) return 'Registry key';
+    return null;
 };
 
 const getFileTypeLabel = (filePath: string): string => {
@@ -831,18 +860,18 @@ const CyberNode = ({ data }: any) => {
                                         {nestedTooltip.label}
                                     </div>
                                     <div className="flex-1 overflow-y-auto cyber-scrollbar pr-1.5">
-                                        {nestedTooltip.items.map((item: any, i: number) => (
-                                            <div key={i} className="text-[10px] text-cyan-100 mb-1 last:mb-0 border-l-2 border-cyan-500/30 pl-2 py-0.5">
-                                                {typeof item === 'object' && item.label ? (
-                                                    <>
-                                                        <span className="text-purple-400 font-bold uppercase tracking-tighter mr-1">{item.label}:</span>
-                                                        <span className="text-white opacity-90 break-words">{String(item.value)}</span>
-                                                    </>
-                                                ) : (
-                                                    <span className="text-white opacity-90 break-words">{String(item)}</span>
-                                                )}
-                                            </div>
-                                        ))}
+                                        {nestedTooltip.items.map((item: any, i: number) => {
+                                            const isObject = !!item && typeof item === 'object';
+                                            const kind = observableKind(item);
+                                            // The AI's note on the value ("Source IP Address of Authentication Request")
+                                            const context = isObject && typeof item.context === 'string' && item.context !== 'Auto-labeled' ? item.context : undefined;
+                                            return (
+                                                <div key={i} title={context} className="text-[10px] text-cyan-100 mb-1 last:mb-0 border-l-2 border-cyan-500/30 pl-2 py-0.5">
+                                                    {kind && <span className="text-purple-400 font-bold uppercase tracking-tighter mr-1">{kind}:</span>}
+                                                    <span className="text-white opacity-90 break-words">{String(isObject ? item.value : item)}</span>
+                                                </div>
+                                            );
+                                        })}
                                     </div>
                                 </div>
                             </motion.div>
@@ -859,6 +888,9 @@ const nodeTypes = { cyberNode: CyberNode };
 
 interface GraphVisualizerProps {
     selectedAlertId?: string;
+    /** The panel fills the Monitoring area (the button in its bottom-right corner toggles it) */
+    maximized?: boolean;
+    onToggleMaximize?: () => void;
 }
 
 interface CyberNodeData extends Record<string, unknown> {
@@ -878,11 +910,15 @@ type GraphState = {
     ctiNodes: Set<string>;
 };
 
-export const GraphVisualizer = ({ selectedAlertId }: GraphVisualizerProps) => {
+export const GraphVisualizer = ({ selectedAlertId, maximized = false, onToggleMaximize }: GraphVisualizerProps) => {
     const { socket, alerts, events, saveGraphState } = useSocket();
 
     const currentEvent = events[selectedAlertId || ''];
     const selectedAlert = alerts.find(a => a.id === selectedAlertId);
+    // Shared Sessions: colleagues with this alert open, and who started its analysis
+    const viewers = useAlertViewers(selectedAlert ? selectedAlertId : undefined);
+    const myUsername = useMyUsername();
+    const scanRun: ScanRun | undefined = currentEvent?.run || (selectedAlert as any)?.rawData?.ai_run;
 
     const thehiveId = (currentEvent as any)?.thehive_id || (selectedAlert as any)?.thehive_id;
     const flowintelId = (currentEvent as any)?.flowintel_id || (selectedAlert as any)?.flowintel_id;
@@ -1345,6 +1381,16 @@ export const GraphVisualizer = ({ selectedAlertId }: GraphVisualizerProps) => {
         if (rfInstance && nodes.length > 0) rfInstance.fitView({ padding: 0.2, duration: 800 });
     }, [rfInstance, nodes.length, scanPhase]);
 
+    // Refit the graph to the panel's new size after maximizing or restoring it
+    const lastMaximized = useRef(maximized);
+    useEffect(() => {
+        if (lastMaximized.current === maximized) return;
+        lastMaximized.current = maximized;
+        if (viewMode !== 'graph' || !rfInstance) return;
+        const timer = setTimeout(() => rfInstance.fitView({ padding: 0.2, duration: 400 }), 50);
+        return () => clearTimeout(timer);
+    }, [maximized, rfInstance, viewMode]);
+
     // --- RE-INITIALIZATION: ALERT SWITCH ---
     // Runs ONLY when selectedAlertId changes. Instantly restores from local cache for zero-latency display.
     useEffect(() => {
@@ -1628,6 +1674,25 @@ export const GraphVisualizer = ({ selectedAlertId }: GraphVisualizerProps) => {
                             {viewMode === 'details' ? "Alert Details" : "AI Analysis"}
                         </h2>
                     </div>
+
+                    {viewers.length > 0 && (
+                        <span className="inline-flex items-center gap-2 pl-1 pr-2.5 py-[3px] rounded-full border border-cyan-500/25 bg-slate-950/60 text-[11px] text-slate-300 whitespace-nowrap">
+                            <AvatarStack users={viewers} size={18} max={3} ring="ring-slate-950" />
+                            <span>
+                                <span className="font-semibold text-slate-100">{namesText(viewers)}</span> {viewers.length === 1 ? 'is' : 'are'} also viewing
+                            </span>
+                        </span>
+                    )}
+
+                    {/* Who started the analysis shown in the graph */}
+                    {viewMode === 'graph' && selectedAlert && scanRun && (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 whitespace-nowrap">
+                            {scanRun.by && !scanRun.auto && <Avatar username={scanRun.by} name={scanRun.name || scanRun.by} size={16} ring="ring-transparent" />}
+                            {runLabel(scanRun, myUsername)}
+                            {runTime(scanRun.at) && <span className="text-slate-500">· {runTime(scanRun.at)}</span>}
+                            {scanRun.stopped_by && <span className="text-amber-300/80">· stopped by {scanRun.stopped_by_user && scanRun.stopped_by_user === myUsername ? 'you' : scanRun.stopped_by}</span>}
+                        </span>
+                    )}
                 </div>
 
                 {/* Right Side: SOAR badge + View Toggle */}
@@ -2134,12 +2199,12 @@ export const GraphVisualizer = ({ selectedAlertId }: GraphVisualizerProps) => {
                     )}
                 </AnimatePresence>
 
-                {/* CTI Sources Overlay Toggler */}
+                {/* Bottom-right corner: CTI sources toggler (AI Analysis), then maximize / restore */}
+                <div className="absolute bottom-4 right-4 z-50 flex items-center gap-2">
                 {hasCTIQueries && viewMode === 'graph' && selectedAlert && (
                     <motion.div
                         initial={{ opacity: 0, scale: 0.8 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        className="absolute bottom-6 right-6 z-50"
                     >
                         <button
                             onClick={() => setShowCtiOverlay(!showCtiOverlay)}
@@ -2154,6 +2219,17 @@ export const GraphVisualizer = ({ selectedAlertId }: GraphVisualizerProps) => {
                         </button>
                     </motion.div>
                 )}
+                {onToggleMaximize && (selectedAlert || maximized) && (
+                    <button
+                        onClick={onToggleMaximize}
+                        title={maximized ? 'Restore (Esc)' : 'Maximize'}
+                        aria-label={maximized ? 'Restore the panel' : 'Maximize the panel'}
+                        className="p-2.5 rounded-lg border border-cyan-500/40 bg-[#0a1c2a]/95 text-cyan-300 shadow-[0_0_15px_rgba(6,182,212,0.2)] hover:bg-cyan-900/80 hover:text-cyan-100 hover:border-cyan-400/70 transition-all focus:outline-none"
+                    >
+                        {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                    </button>
+                )}
+                </div>
 
                 {/* CTI Tooltip Portal */}
                 {ctiTooltip && createPortal(

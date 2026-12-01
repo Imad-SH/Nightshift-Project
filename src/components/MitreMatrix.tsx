@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 
 import { useSocAuth } from '../contexts/AuthContext';
 import { cn } from './DashboardLayout';
-import { Loader2, ChevronRight, ChevronDown, RefreshCw, CheckCircle2, Sparkles, AlertTriangle } from 'lucide-react';
+import { Loader2, ChevronRight, ChevronDown, RefreshCw, CheckCircle2, Sparkles, AlertTriangle, ZoomIn, ZoomOut, ListChecks } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { TimeFilterControl } from './TimeFilterControl';
+import { TimeFilterControl, type RelativeTime } from './TimeFilterControl';
 import { apiBase } from '../config';
 
 export const MitreMatrix = ({ 
@@ -15,22 +15,30 @@ export const MitreMatrix = ({
     customRange, 
     setCustomRange,
     relativeTime,
-    setRelativeTime
-}: { 
+    setRelativeTime,
+    month,
+    setMonth,
+    onOpenRulesMapping
+}: {
     alerts: any[],
     timeFilter: 'TODAY' | 'THIS_MONTH' | 'ALL' | 'CUSTOM',
     setTimeFilter: (f: any) => void,
     customRange: any,
     setCustomRange: (r: any) => void,
-    relativeTime: any,
-    setRelativeTime: (v: any) => void
+    relativeTime: RelativeTime,
+    setRelativeTime: (v: RelativeTime) => void,
+    month?: Date,
+    setMonth?: (d: Date) => void,
+    /** Opens Statistics > Rules mapping (SIEM rule exports mapped to ATT&CK) */
+    onOpenRulesMapping?: () => void
 }) => {
     const { token, isSocAdmin } = useSocAuth();
     const [matrix, setMatrix] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [hoveredTech, setHoveredTech] = useState<{ tech: any, rect: DOMRect, clientX: number, clientY: number, isSub: boolean } | null>(null);
     const [expandedTechs, setExpandedTechs] = useState<Set<string>>(new Set());
-    const [zoom, setZoom] = useState(1);
+    // Opens at 70%, enough to take in most of the tactics at once
+    const [zoom, setZoom] = useState(0.7);
     const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const handleMouseEnter = (tech: any, e: React.MouseEvent, isSub: boolean) => {
@@ -290,17 +298,25 @@ export const MitreMatrix = ({
     };
 
     return (
-        <div className="h-full w-full flex flex-col p-6 bg-gradient-to-br from-slate-900/80 via-cyan-950/20 to-slate-900/80 backdrop-blur-2xl border-[2px] border-cyan-500/30 rounded-[40px] shadow-[0_20px_50px_rgba(0,0,0,0.5),inset_0_0_30px_rgba(34,211,238,0.05)] relative overflow-hidden">
+        // One frame: a compact header row, then the matrix edge to edge (no box inside the box), so the
+        // techniques get the panel's whole height and width
+        <div className="h-full w-full flex flex-col bg-gradient-to-br from-slate-900/80 via-cyan-950/20 to-slate-900/80 backdrop-blur-2xl border border-cyan-500/30 rounded-[20px] shadow-[0_15px_35px_-12px_rgba(0,0,0,0.4),inset_0_0_30px_rgba(34,211,238,0.04)] relative overflow-hidden">
             {/* Subtle Grid Overlay */}
             <div className="absolute inset-0 bg-[linear-gradient(rgba(34,211,238,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(34,211,238,0.03)_1px,transparent_1px)] bg-[size:20px_20px] pointer-events-none" />
-            
-            <div className="flex items-center justify-between mb-6 shrink-0 relative z-50">
-                <div>
-                    <h2 className="text-2xl font-mono font-black text-white uppercase tracking-[0.3em] flex items-center gap-3 drop-shadow-[0_0_15px_rgba(34,211,238,0.5)]">
-                        MITRE ATT&CK® Matrix
-                    </h2>
-                    <div className="flex items-center gap-3 mt-2 flex-wrap">
-                        <p className="text-[10px] text-cyan-400/70 font-mono tracking-widest uppercase font-bold">Live Dynamic Mapping</p>
+
+            <div className="flex items-center justify-between gap-x-6 gap-y-3 flex-wrap px-5 py-3 border-b border-cyan-500/20 shrink-0 relative z-50">
+                {/* Left: the title, what the colours mean, then the ATT&CK version; right: the view controls.
+                    The colours count the alerts mapped to each technique (activity), not detection coverage */}
+                <div className="flex flex-col gap-2 min-w-0">
+                    <div className="min-w-0">
+                        <h2 className="text-lg font-mono font-black text-white uppercase tracking-[0.25em] leading-none whitespace-nowrap drop-shadow-[0_0_15px_rgba(34,211,238,0.5)]">
+                            MITRE ATT&CK® Activity Heatmap
+                        </h2>
+                        <p className="mt-1.5 text-[10px] text-slate-400 font-mono tracking-widest uppercase">
+                            Techniques seen in alerts over the selected period
+                        </p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
                         {attack?.version && attackState && (
                             <span title={attackTitle}
                                 className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-cyan-500/20 bg-slate-950/40 text-[9px] font-mono uppercase tracking-[0.15em] text-cyan-200/80">
@@ -355,41 +371,40 @@ export const MitreMatrix = ({
                     </div>
                 </div>
                 
-                <div className="flex items-center gap-6">
-                    {/* ZOOM CONTROL */}
-                    <div className="flex items-center gap-3.5 bg-slate-950/40 border border-cyan-500/20 px-3.5 py-1.5 rounded-xl backdrop-blur-md">
-                        <div className="flex items-center gap-3">
-                            <button 
-                                onClick={() => setZoom(prev => Math.max(0.5, prev - 0.1))}
-                                className="text-cyan-600/60 hover:text-cyan-400 transition-all hover:scale-110 active:scale-90"
-                            >
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>
-                                </svg>
-                            </button>
-                            
-                            <input 
-                                type="range" 
-                                min="0.5" 
-                                max="1.5" 
-                                step="0.01" 
-                                value={zoom} 
-                                onChange={(e) => setZoom(parseFloat(e.target.value))}
-                                className="w-32 accent-cyan-500 bg-slate-800 h-1 rounded-full cursor-pointer appearance-none"
-                            />
-                            
-                            <button 
-                                onClick={() => setZoom(prev => Math.min(1.5, prev + 0.1))}
-                                className="text-cyan-600/60 hover:text-cyan-400 transition-all hover:scale-110 active:scale-90"
-                            >
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>
-                                </svg>
-                            </button>
-                        </div>
-                        <div className="min-w-[45px] text-[10px] font-mono font-black text-white text-center tabular-nums bg-cyan-500/10 px-2 py-1 rounded-md border border-cyan-500/20 shadow-[0_0_10px_rgba(34,211,238,0.1)]">
+                <div className="flex items-center gap-2.5 ml-auto">
+                    {/* Rules mapping: which techniques a SIEM's rules cover (a separate tool, next to the activity view) */}
+                    {onOpenRulesMapping && (
+                        <button type="button" onClick={onOpenRulesMapping}
+                            className="h-8 px-3.5 inline-flex items-center gap-2 rounded-xl border border-cyan-400/45 bg-cyan-950/30 text-[12.5px] font-semibold text-cyan-100 hover:bg-cyan-500/15 hover:border-cyan-300/70 hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
+                            <ListChecks size={14} strokeWidth={2.2} />
+                            Rules mapping
+                        </button>
+                    )}
+                    {/* Zoom: same height and look as the time field beside it */}
+                    <div className="flex items-center h-8 rounded-xl border border-cyan-500/20 bg-cyan-950/20 backdrop-blur-md shadow-inner">
+                        <button type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.5}
+                            onClick={() => setZoom(prev => Math.max(0.5, Math.round((prev - 0.1) * 100) / 100))}
+                            className="h-full px-2.5 rounded-l-xl text-cyan-400 hover:text-cyan-200 hover:bg-cyan-500/[0.07] disabled:opacity-30 disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:bg-cyan-500/15">
+                            <ZoomOut size={14} strokeWidth={2.2} />
+                        </button>
+                        <input
+                            type="range"
+                            min="0.5"
+                            max="1.5"
+                            step="0.01"
+                            value={zoom}
+                            aria-label="Zoom"
+                            onChange={(e) => setZoom(parseFloat(e.target.value))}
+                            className="w-24 accent-cyan-500 bg-slate-800 h-1 rounded-full cursor-pointer appearance-none"
+                        />
+                        <button type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 1.5}
+                            onClick={() => setZoom(prev => Math.min(1.5, Math.round((prev + 0.1) * 100) / 100))}
+                            className="h-full px-2.5 text-cyan-400 hover:text-cyan-200 hover:bg-cyan-500/[0.07] disabled:opacity-30 disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:bg-cyan-500/15">
+                            <ZoomIn size={14} strokeWidth={2.2} />
+                        </button>
+                        <span className="h-full min-w-[52px] flex items-center justify-center px-2.5 border-l border-cyan-500/15 text-[11.5px] font-mono text-cyan-50 tabular-nums">
                             {Math.round(zoom * 100)}%
-                        </div>
+                        </span>
                     </div>
 
                     <TimeFilterControl 
@@ -399,11 +414,13 @@ export const MitreMatrix = ({
                         setCustomRange={setCustomRange}
                         relativeTime={relativeTime}
                         setRelativeTime={setRelativeTime}
+                        month={month}
+                        setMonth={setMonth}
                     />
                 </div>
             </div>
             
-            <div className="flex-1 overflow-x-auto overflow-y-auto cyber-scrollbar rounded-2xl bg-slate-900/50 backdrop-blur-xl border border-cyan-500/30 shadow-[inset_0_0_30px_rgba(34,211,238,0.05)] relative z-10">
+            <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto cyber-scrollbar bg-slate-950/20 relative z-10">
                 <div className="flex w-max min-w-full" style={{ zoom: zoom }}>
                     {matrix.map((tactic) => (
                         <div key={tactic.id} className="flex flex-col w-[230px] border-r border-cyan-500/20 last:border-r-0 bg-transparent">

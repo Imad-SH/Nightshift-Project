@@ -29,6 +29,8 @@ class AgentVerdict(BaseModel):
     key_evidence: List[str] = Field(description="List of specific artifacts or indicators that drove the decision")
     mitigation_steps: List[str] = Field(description="List of recommended actionable mitigation steps")
     mitre_tactics: List[str] = Field(description="List of relevant MITRE ATT&CK tactics found")
+    # Optional: verdicts from before this field existed, or a model that leaves it out, still parse
+    blocked_by: str = Field(default="", description="For Already Blocked: the security product or control that stopped the threat, as the log names it; empty otherwise")
 
 class AgentJudge:
     """
@@ -163,7 +165,10 @@ class AgentJudge:
                    successful login), the verdict is Already Blocked with severity Low, even when the threat itself is
                    malicious. This takes precedence over rule 1: CTI tells whether the threat is malicious, this rule whether
                    it was stopped. A failed login or an access error alone is not Already Blocked. For Already Blocked, list in mitigation_steps
-                   only follow-ups that are still useful (e.g. block the sender or the source IP), not incident response.
+                   only follow-ups that are still useful (e.g. block the sender or the source IP), not incident response,
+                   and set blocked_by to the security product or control that stopped it, by its usual name (e.g. Microsoft
+                   Defender for Office 365, Microsoft Defender Antivirus, FortiGate firewall), only as the log or the alert
+                   identifies it; leave blocked_by empty when the log doesn't say, and for every other verdict.
 
                 ### MISSION PARAMETERS (SPECIFIC USER OVERRIDE):
                 _MISSION_PARAMETERS_
@@ -177,7 +182,8 @@ class AgentJudge:
                     "analysis_reasoning": "<Professional technical summary>",
                     "key_evidence": ["<evidence_1>", "<evidence_2>"],
                     "mitigation_steps": ["<step_1>", "<step_2>"],
-                    "mitre_tactics": ["<tactic_1>"]
+                    "mitre_tactics": ["<tactic_1>"],
+                    "blocked_by": "<Already Blocked only: the product or control that stopped it; otherwise empty>"
                 }
 
                 FINAL INSTRUCTION: Based on the MISSION PARAMETERS above, issue your final response in valid JSON.

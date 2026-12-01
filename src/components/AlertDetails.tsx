@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
     Clock,
     Server,
@@ -19,12 +19,20 @@ import {
     Check,
     Search,
     Shield,
-    Sparkles,
     Braces,
     Tag,
+    ExternalLink,
+    FolderOpen,
+    Workflow,
+    Lock,
 } from 'lucide-react';
 import { cn } from './DashboardLayout';
 import { buildAlertFacts, alertBody, type EntityKind, type Fact } from '../utils/alertFacts';
+import { Avatar } from './Presence';
+import { runLabel, runTime, useMyUsername } from '../utils/presence';
+import { aiVerdict, VERDICT_LOOK } from '../utils/aiVerdict';
+import { soarInfo } from '../soar';
+import type { ScanRun } from '../types';
 
 const ENTITY_ICON: Record<EntityKind, any> = {
     user: User, host: Monitor, ip: Globe, process: Cpu, file: FileText, hash: Hash,
@@ -35,7 +43,7 @@ const ENTITY_ICON: Record<EntityKind, any> = {
 const ENTITY_PREVIEW = 6;
 
 // Keys Nightshift writes into the alert; left out of the JSON views and downloads
-const AI_KEYS = ['ai_status', 'verdict', 'ai_analysis_results', 'graph_layout', 'last_updated'];
+const AI_KEYS = ['ai_status', 'verdict', 'ai_analysis_results', 'graph_layout', 'last_updated', 'ai_run'];
 
 const getSeverityConfig = (level: number) => {
     if (level >= 13) return { bars: 5, label: 'CRITICAL', color: 'text-purple-400', bg: 'bg-purple-500' };
@@ -43,15 +51,6 @@ const getSeverityConfig = (level: number) => {
     if (level >= 7)  return { bars: 3, label: 'MEDIUM',   color: 'text-orange-400', bg: 'bg-orange-500' };
     if (level >= 4)  return { bars: 2, label: 'LOW',      color: 'text-yellow-400', bg: 'bg-yellow-500' };
     return                 { bars: 1, label: 'INFO',      color: 'text-cyan-400',   bg: 'bg-cyan-500' };
-};
-
-// Same colours as the verdict pill on the alert cards
-const verdictStyle = (v: string) => {
-    const s = v.toLowerCase();
-    if (s === 'malicious') return 'text-rose-300 bg-rose-500/15 border-rose-400/40';
-    if (s === 'suspicious') return 'text-amber-300 bg-amber-500/15 border-amber-400/40';
-    if (s === 'already blocked' || s === 'blocked') return 'text-sky-300 bg-sky-500/15 border-sky-400/40';
-    return 'text-emerald-300 bg-emerald-500/15 border-emerald-400/40';
 };
 
 const TONE: Record<NonNullable<Fact['tone']>, string> = {
@@ -115,11 +114,11 @@ const FactRow = ({ id, label, value, mono, tone, copied, copy }: { id: string; l
  * Raw log line exactly as Wazuh delivered it (`full_log`). Collapsed to a few lines by default;
  * click to expand when the log is long enough to need it.
  */
-const RawLogPanel = ({ fullLog }: { fullLog: string }) => {
+const RawLogPanel = ({ fullLog, className }: { fullLog: string; className?: string }) => {
     const [expanded, setExpanded] = useState(false);
     const isLong = fullLog.length > 220 || fullLog.split('\n').length > 4;
     return (
-        <section className="rounded-xl border border-cyan-500/25 bg-slate-950/30 p-3">
+        <section className={cn("rounded-xl border border-cyan-500/25 bg-slate-950/30 p-3", className)}>
             <SectionTitle
                 icon={Terminal}
                 right={isLong && (
@@ -153,6 +152,16 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
     const [query, setQuery] = useState('');
     const [allEntities, setAllEntities] = useState(false);
     const { copied, copy } = useCopy();
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const headerRef = useRef<HTMLDivElement>(null);
+
+    // Switching tab while scrolled past the header: start the new tab right under the pinned tab bar
+    const openTab = (id: Tab) => {
+        setTab(id);
+        const box = scrollRef.current;
+        const headerHeight = headerRef.current?.offsetHeight ?? 0;
+        if (box && box.scrollTop > headerHeight) box.scrollTop = headerHeight;
+    };
 
     // --- ROBUST DATA EXTRACTION ---
     let rawData = alert.rawData || alert;
@@ -179,7 +188,24 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
     // AI result: the extractor's one-line summary and the judge's verdict
     const aiSummary: string | null = rawData.ai_analysis_results?.agent_screener?.summary || alert.node_results?.agent_screener?.summary || null;
     const verdictRaw: string = alert.verdict || rawData.verdict || alert.node_results?.agent_judge?.verdict || '';
-    const verdict = verdictRaw && !/error|failed|unknown/i.test(verdictRaw) ? (verdictRaw.toLowerCase() === 'blocked' ? 'Already Blocked' : verdictRaw) : null;
+    // Name, icon and colour as on the alert cards; for Already Blocked, what blocked it
+    const judge = rawData.ai_analysis_results?.agent_judge || alert.node_results?.agent_judge;
+    const verdict = aiVerdict(verdictRaw, judge, rawData.ai_analysis_results?.agent_screener || alert.node_results?.agent_screener);
+    // The judge's confidence in its verdict (0-100), when it gave one
+    const confidenceRaw = Number(judge?.confidence_score);
+    const confidence = verdict && judge?.confidence_score != null && Number.isFinite(confidenceRaw) && confidenceRaw > 0
+        ? Math.round(Math.min(100, confidenceRaw)) : null;
+    // Who started the analysis, and when
+    const me = useMyUsername();
+    const run: ScanRun | undefined = alert.run || rawData.ai_run;
+    const runText = run ? [runLabel(run, me), runTime(run.at)].filter(Boolean).join(' · ') : null;
+    const runStarterName = run && !run.auto && run.by ? { username: run.by, name: run.name || run.by } : null;
+
+    // The case its escalation created: which SOAR, whether it is still open there, and who escalated it
+    const caseRef: string | null = alert.case_id || alert.thehive_id || alert.flowintel_id || null;
+    const caseSoar = soarInfo(alert.case_system || (alert.thehive_id ? 'thehive' : alert.flowintel_id ? 'flowintel' : null));
+    const caseUrl: string | null = alert.case_url ? String(alert.case_url).replace(/host\.docker\.internal/g, window.location.hostname) : null;
+    const escalatedBySystem = !!alert.escalated_by && !alert.escalated_by_user;
 
     // Rule context
     const mitre = rule.mitre || {};
@@ -194,6 +220,8 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
     const osInfo = agentData.os ? [agentData.os.name, agentData.os.version].filter(Boolean).join(' ') : null;
     const agentIp = agentData.ip && !/^(::1|127\.0\.0\.1|0{4}(:0{4}){6}:0{3}1)$/.test(agentData.ip) ? agentData.ip : null;
     const fullLog: string | null = typeof body.full_log === 'string' && body.full_log.trim() ? body.full_log : null;
+    // The Overview shows the raw log in its own panel unless the key facts already include it
+    const showLogPanel = !!fullLog && !info.logInFacts;
 
     const exportJson = () => {
         const data = { ...rawData };
@@ -222,9 +250,10 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
     ];
 
     return (
-        <div className="h-full flex flex-col overflow-hidden bg-slate-950/30">
+        // The whole panel scrolls; the tab bar stays pinned at the top once the header has scrolled away
+        <div ref={scrollRef} className="h-full overflow-y-auto cyber-scrollbar bg-slate-950/30">
             {/* === HEADER: severity, title, when / rule / agent / type, JSON download === */}
-            <div className="flex-none px-4 pt-3 pb-3 border-b border-cyan-500/15">
+            <div ref={headerRef} className="px-4 pt-3 pb-3 border-b border-cyan-500/30">
                 <div className="flex items-start gap-4">
                     <div className="flex-none flex flex-col items-start gap-1 pt-0.5" title={`Severity level ${level}`}>
                         <div className="flex items-end gap-[3px] h-4">
@@ -252,42 +281,156 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                             <span className="inline-flex items-center gap-1.5 px-2 py-[1px] rounded-md border border-cyan-500/25 bg-cyan-500/[0.07] text-cyan-200">
                                 <Tag size={10} />{info.category}
                             </span>
+                            {alert.visibility === 'private' && (
+                                <span title="You imported this alert and kept it private: only you can see it" className="inline-flex items-center gap-1.5 px-2 py-[1px] rounded-md border border-slate-600/60 text-slate-300">
+                                    <Lock size={10} />Private import
+                                </span>
+                            )}
                         </div>
                     </div>
 
-                    <button
-                        onClick={downloadJson}
-                        title="Download the alert as JSON"
-                        className="flex-none flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 text-[11px] font-semibold transition-all hover:border-cyan-400/70 hover:bg-cyan-500/15"
-                    >
-                        <Download size={13} />
-                        Download
-                    </button>
+                    <div className="flex-none flex items-center gap-2">
+                        {/* The same alert in the Wazuh dashboard, so nobody has to search for it there */}
+                        {alert.siem_url && (
+                            <a
+                                href={alert.siem_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`Opens this alert in Wazuh's Discover (alert id ${rawData.id || alert.id})`}
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 text-[11px] font-semibold transition-all hover:border-cyan-400/70 hover:bg-cyan-500/15"
+                            >
+                                <span aria-hidden="true" className="w-3.5 h-3.5 shrink-0 bg-current" style={{ WebkitMaskImage: 'url("/assets/Wazuh Logo.png")', maskImage: 'url("/assets/Wazuh Logo.png")', WebkitMaskSize: 'contain', maskSize: 'contain', WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat', WebkitMaskPosition: 'center', maskPosition: 'center' }} />
+                                Open in Wazuh
+                                <ExternalLink size={11} />
+                            </a>
+                        )}
+                        <button
+                            onClick={downloadJson}
+                            title="Download the alert as JSON"
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 text-[11px] font-semibold transition-all hover:border-cyan-400/70 hover:bg-cyan-500/15"
+                        >
+                            <Download size={13} />
+                            Download
+                        </button>
+                    </div>
                 </div>
 
-                {/* AI result, when the alert was analysed */}
-                {(aiSummary || verdict) && (
-                    <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.04] px-3 py-2">
-                        <Sparkles size={13} className="mt-[3px] text-cyan-300 shrink-0" />
-                        <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                                <span className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-slate-400">AI analysis</span>
-                                {verdict && (
-                                    <span className={cn("text-[9.5px] font-bold uppercase tracking-wider px-1.5 py-[1px] rounded border", verdictStyle(verdict))}>{verdict}</span>
-                                )}
+                {/* AI result, when the alert was analysed: the verdict's emblem and name as the headline, what
+                    blocked it, the judge's confidence as a meter, then the summary and who ran it. Colour stays
+                    on the emblem, the hairline along the top and the meter; the text is plain */}
+                {(aiSummary || verdict) && (() => {
+                    const look = verdict ? VERDICT_LOOK[verdict.kind] : null;
+                    const Emblem = look ? look.icon : VERDICT_LOOK.other.icon;
+                    return (
+                        <section aria-label={verdict ? 'AI verdict' : 'AI analysis'} className="mt-3 relative rounded-xl border border-white/[0.07] bg-slate-950/35 overflow-hidden">
+                            <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-px bg-gradient-to-r via-transparent to-transparent", look ? look.hairline : "from-cyan-400/60")} />
+                            <div className="flex items-start gap-3.5 px-3.5 pt-3 pb-3.5">
+                                <Emblem size={36} strokeWidth={1.6} className={cn("flex-none mt-0.5", look ? look.text : "text-cyan-300")} />
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-start justify-between gap-4">
+                                        <div className="min-w-0">
+                                            <div className="text-[11px] font-medium text-slate-400">{verdict ? 'AI verdict' : 'AI analysis'}</div>
+                                            {verdict && (
+                                                <div className="flex items-baseline gap-2 min-w-0 mt-0.5">
+                                                    <span className="text-[17px] font-semibold tracking-[-0.01em] leading-tight text-white whitespace-nowrap">{verdict.label}</span>
+                                                    {verdict.blockedBy && (
+                                                        <span className="min-w-0 truncate text-[12.5px] text-slate-400" title={`Blocked by ${verdict.blockedBy}`}>
+                                                            by <span className="text-slate-200">{verdict.blockedBy}</span>
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                        {look && confidence !== null && (
+                                            <div className="flex-none pt-0.5" title="How confident the AI judge is in this verdict">
+                                                <div className="text-[11px] font-medium text-slate-400 text-right">Confidence</div>
+                                                <div className="mt-1.5 flex items-center gap-2">
+                                                    <div className="w-20 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                                                        <div className={cn("h-full rounded-full", look.bar)} style={{ width: `${confidence}%` }} />
+                                                    </div>
+                                                    <span className="font-mono tabular-nums text-[12.5px] font-semibold text-white">{confidence}%</span>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                    {aiSummary && <p className="mt-2 max-w-[85ch] text-[12.5px] text-slate-300 leading-relaxed [text-wrap:pretty]">{aiSummary}</p>}
+                                    {runText && (
+                                        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+                                            {runStarterName && <Avatar username={runStarterName.username} name={runStarterName.name} size={15} ring="ring-transparent" />}
+                                            {runText}
+                                        </div>
+                                    )}
+                                </div>
                             </div>
-                            {aiSummary && <p className="mt-0.5 text-[12.5px] text-slate-200 leading-relaxed">{aiSummary}</p>}
-                        </div>
-                    </div>
-                )}
+                        </section>
+                    );
+                })()}
+
+                {/* Escalated: the case in the SOAR, whether it is still open there, and who escalated it
+                    (an analyst, or the automatic escalation) */}
+                {caseRef && (() => {
+                    const status = alert.case_status === 'closed' ? 'closed' : alert.case_status === 'open' ? 'open' : null;
+                    const who = alert.escalated_by_user && alert.escalated_by_user === me ? 'you' : alert.escalated_by;
+                    const when = runTime(alert.escalated_at || undefined);
+                    return (
+                        <section aria-label="Case" className="mt-2.5 flex items-center gap-3 rounded-xl border border-white/[0.07] bg-slate-950/35 px-3.5 py-2.5">
+                            {caseSoar.logo
+                                ? <img src={caseSoar.logo} alt="" className="h-5 w-5 object-contain flex-none" />
+                                : <FolderOpen size={18} className="flex-none text-slate-400" />}
+                            <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                    <span className="text-[12.5px] font-semibold text-white">Case in {caseSoar.name}</span>
+                                    <span
+                                        title={status === 'open' ? `Still open in ${caseSoar.name}` : status === 'closed' ? `Closed (or deleted) in ${caseSoar.name}` : `Not confirmed by ${caseSoar.name} yet`}
+                                        className={cn(
+                                            "inline-flex items-center gap-1.5 px-1.5 py-[2px] rounded-md border text-[10.5px] font-semibold leading-none",
+                                            status === 'open' ? "border-cyan-400/40 text-cyan-200" : "border-slate-600/60 text-slate-400"
+                                        )}
+                                    >
+                                        <span className={cn("w-1.5 h-1.5 rounded-full", status === 'open' ? "bg-cyan-400" : status === 'closed' ? "bg-slate-400" : "bg-slate-600")} />
+                                        {status === 'open' ? 'Open' : status === 'closed' ? 'Closed' : 'Status unknown'}
+                                    </span>
+                                </div>
+                                <div className="mt-1 flex items-center gap-1.5 min-w-0 text-[11.5px] text-slate-400">
+                                    {who ? (
+                                        <>
+                                            {escalatedBySystem
+                                                ? <Workflow size={13} className="flex-none text-slate-400" />
+                                                : <Avatar username={alert.escalated_by_user} name={alert.escalated_by} size={15} ring="ring-transparent" />}
+                                            <span className="truncate">
+                                                Escalated by <span className="font-medium text-slate-200">{who}</span>
+                                                {escalatedBySystem && ' (automatic escalation)'}
+                                                {when && <span className="text-slate-500"> · {when}</span>}
+                                            </span>
+                                        </>
+                                    ) : (
+                                        <span>Escalated by: not recorded (older escalation)</span>
+                                    )}
+                                </div>
+                            </div>
+                            {caseUrl && (
+                                <a
+                                    href={caseUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex-none inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 text-[11px] font-semibold transition-all hover:border-cyan-400/70 hover:bg-cyan-500/15"
+                                >
+                                    Open in {caseSoar.name}
+                                    <ExternalLink size={11} />
+                                </a>
+                            )}
+                        </section>
+                    );
+                })()}
             </div>
 
-            {/* === TABS === */}
-            <div className="flex-none flex items-center gap-1 px-4 border-b border-cyan-500/15">
+            {/* === TABS: pinned while scrolling, on a solid copy of the panel's gradient so content
+                 passing underneath doesn't show through === */}
+            <div className="sticky top-0 z-10 flex items-center gap-1 px-4 border-b border-cyan-500/30 bg-gradient-to-r from-[#0b2133] via-[#0b1f31] to-[#0c182a]">
                 {tabs.map(t => (
                     <button
                         key={t.id}
-                        onClick={() => setTab(t.id)}
+                        onClick={() => openTab(t.id)}
                         className={cn(
                             "px-3 py-2 -mb-px border-b-2 text-[11.5px] font-semibold transition-colors",
                             tab === t.id ? "border-cyan-400 text-cyan-200" : "border-transparent text-slate-400 hover:text-slate-200"
@@ -299,8 +442,8 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                 ))}
             </div>
 
-            {/* === CONTENT === */}
-            <div className="flex-1 min-h-0 overflow-y-auto cyber-scrollbar p-4">
+            {/* === CONTENT (extra bottom room so the last rows scroll clear of the panel's corner buttons) === */}
+            <div className="p-4 pb-16">
                 {tab === 'overview' && (
                     <div className="flex flex-col gap-3">
                         {/* Entities: who and what the alert involves */}
@@ -334,9 +477,11 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                             </div>
                         )}
 
-                        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-3 items-start">
+                        {/* Key facts and the raw log on the left, Rule & source on the right across both:
+                            the shorter side stretches, so no gap opens under a short card (index.css) */}
+                        <div className={cn("alert-overview-grid", !showLogPanel && "alert-overview-grid--no-log")}>
                             {/* Key facts for this type of alert */}
-                            <section className="rounded-xl border border-cyan-500/25 bg-slate-950/30 p-3">
+                            <section className="[grid-area:facts] rounded-xl border border-cyan-500/25 bg-slate-950/30 p-3">
                                 <SectionTitle icon={Shield}>{info.category}</SectionTitle>
                                 {info.message && <p className="text-[11.5px] text-slate-400 leading-relaxed mb-1.5">{info.message}</p>}
                                 {info.facts.length > 0 ? (
@@ -351,7 +496,7 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                             </section>
 
                             {/* The rule and where the alert comes from */}
-                            <section className="rounded-xl border border-cyan-500/25 bg-slate-950/30 p-3">
+                            <section className="[grid-area:rule] rounded-xl border border-cyan-500/25 bg-slate-950/30 p-3">
                                 <SectionTitle icon={FileText}>Rule & source</SectionTitle>
                                 <div className="flex flex-col">
                                     {ruleId && <FactRow id="rule" label="Rule" value={`${ruleId} · level ${level}`} mono copied={copied} copy={copy} />}
@@ -405,9 +550,9 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                                     </details>
                                 )}
                             </section>
-                        </div>
 
-                        {fullLog && !info.logInFacts && <RawLogPanel fullLog={fullLog} />}
+                            {showLogPanel && <RawLogPanel fullLog={fullLog} className="[grid-area:log]" />}
+                        </div>
                     </div>
                 )}
 

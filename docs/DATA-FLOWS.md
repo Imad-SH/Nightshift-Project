@@ -8,6 +8,7 @@ for security and privacy reviews.
 | Destination | What is sent | When | How to avoid it |
 |---|---|---|---|
 | **LLM provider** | Full alert content (see below) | When an alert is AI-scanned | Use a local LLM |
+| **LLM provider** | Detection rules without ATT&CK tags: name, description, use case, detection logic | Only when an analyst chooses **Suggest with AI** under Statistics › Rules mapping | Use a local LLM, or map tagged rules only |
 | **Threat-intelligence services** | Public indicators only (public IPs, domains, URLs, hashes, emails, CVE IDs) | When an alert is AI-scanned | Do not configure those services |
 | **Your SOAR** | Case title, description with the AI analysis, indicators | On escalation | Choose "none" |
 | **Your Wazuh API** | Your Wazuh API credentials | Health check every 15 s | Leave the API settings empty |
@@ -42,6 +43,14 @@ Anthropic, Google Gemini, any OpenAI-compatible endpoint, or a **local model**
 With a cloud provider, this data leaves your network and is subject to the provider's
 terms. With a local model, nothing leaves your network.
 
+**Rules mapping.** Imported rule files are read on the Nightshift server; nothing is sent
+anywhere to map the ATT&CK tags they already carry. Only when an analyst asks for AI
+suggestions for untagged rules does a model receive those rules' names, descriptions, use
+cases and detection logic: the verdict model (agent 3), unless an administrator chose another
+model for rules mapping in LLM Settings (cloud or local, like the other agents). The page names the model and says
+whether the rules leave your network before anything is sent, and no suggestion counts
+until an analyst accepts it.
+
 ## Threat-intelligence services
 
 Used only for services that have an API key configured under **CTI Configuration**: a
@@ -64,6 +73,7 @@ Host names, user names, file paths and registry keys are analyzed locally and ne
 | Data | Where | Protection |
 |---|---|---|
 | Alerts, AI results, settings | PostgreSQL (Docker volume) | Server access only |
+| Imported rule sets (rules, their ATT&CK mapping) | PostgreSQL | Visible only to the analyst who imported them, unless they share them with the team |
 | API keys, passwords, intake tokens entered in the UI | PostgreSQL | **Encrypted** (Fernet: AES-128-CBC + HMAC-SHA256) with the installation key `NIGHTSHIFT_SECRET_KEY` |
 | Accounts | PostgreSQL (Keycloak) | Password hashes (Keycloak) |
 | Internal service passwords, encryption key | `/opt/nightshift/nightshift.env` | Readable by root only |
@@ -86,7 +96,7 @@ saved with.
 - Sign-in through the built-in Keycloak identity server (OpenID Connect, authorization
   code flow with PKCE). Accounts lock temporarily after 10 failed attempts.
 - Every API call and the live-update channel require a valid, unexpired token issued to
-  Nightshift. Administrative functions require the SOC Manager role.
+  Nightshift. Administrative functions require the Administrator role.
 - Keycloak's own administration console is not reachable from outside unless enabled.
 - SIEMs authenticate with a per-source intake token (shown once, stored encrypted,
   replaceable at any time); intake is rate-limited per sender.
