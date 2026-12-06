@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { useSocAuth } from '../contexts/AuthContext';
 import { cn } from './DashboardLayout';
-import { Loader2, ChevronRight, ChevronDown, RefreshCw, CheckCircle2, Sparkles, AlertTriangle, ZoomIn, ZoomOut, ListChecks } from 'lucide-react';
+import { Loader2, ChevronRight, ChevronDown, RefreshCw, CheckCircle2, Sparkles, AlertTriangle, ZoomIn, ZoomOut } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TimeFilterControl, type RelativeTime } from './TimeFilterControl';
 import { apiBase } from '../config';
@@ -18,7 +18,6 @@ export const MitreMatrix = ({
     setRelativeTime,
     month,
     setMonth,
-    onOpenRulesMapping
 }: {
     alerts: any[],
     timeFilter: 'TODAY' | 'THIS_MONTH' | 'ALL' | 'CUSTOM',
@@ -29,8 +28,6 @@ export const MitreMatrix = ({
     setRelativeTime: (v: RelativeTime) => void,
     month?: Date,
     setMonth?: (d: Date) => void,
-    /** Opens Statistics > Rules mapping (SIEM rule exports mapped to ATT&CK) */
-    onOpenRulesMapping?: () => void
 }) => {
     const { token, isSocAdmin } = useSocAuth();
     const [matrix, setMatrix] = useState<any[]>([]);
@@ -372,14 +369,6 @@ export const MitreMatrix = ({
                 </div>
                 
                 <div className="flex items-center gap-2.5 ml-auto">
-                    {/* Rules mapping: which techniques a SIEM's rules cover (a separate tool, next to the activity view) */}
-                    {onOpenRulesMapping && (
-                        <button type="button" onClick={onOpenRulesMapping}
-                            className="h-8 px-3.5 inline-flex items-center gap-2 rounded-xl border border-cyan-400/45 bg-cyan-950/30 text-[12.5px] font-semibold text-cyan-100 hover:bg-cyan-500/15 hover:border-cyan-300/70 hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
-                            <ListChecks size={14} strokeWidth={2.2} />
-                            Rules mapping
-                        </button>
-                    )}
                     {/* Zoom: same height and look as the time field beside it */}
                     <div className="flex items-center h-8 rounded-xl border border-cyan-500/20 bg-cyan-950/20 backdrop-blur-md shadow-inner">
                         <button type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.5}

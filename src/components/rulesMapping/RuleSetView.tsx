@@ -1,38 +1,58 @@
 import { useMemo, useState } from 'react';
-import { FilePlus2, Lock, Trash2, Users } from 'lucide-react';
+import { Lock, Trash2, Users } from 'lucide-react';
 import { cn } from '../DashboardLayout';
 import { AiSection } from './AiSection';
+import type { NoMatch } from './AiSection';
 import { ExcelExportButton } from './ExcelExportButton';
 import { RuleSetSummary } from './RuleSetSummary';
 import type { SourceFilter } from './RuleSetSummary';
 import { CoverageMatrixTab } from './CoverageMatrixTab';
 import { RulesTable } from './RulesTable';
 import type { TableActions } from './RulesTable';
-import type { AiModel, AttackLookup, MatrixTactic, RuleSet, SuggestOptions } from '../../utils/rulesMapping';
+import { Avatar, ShareDialog, ShareIcon } from './ShareDialog';
+import type { AiModel, AttackLookup, MatrixTactic, Person, RuleSet, RuleSetAccess, ShareRole, SuggestOptions } from '../../utils/rulesMapping';
 
 const formatDate = (iso: string | null) => iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
 const ghost = 'h-9 px-3.5 rounded-[10px] border text-[13px] font-medium inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70 disabled:opacity-50';
 
-export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTaggedOnly, onSuggest, onStop,
-    onRename, onShare, onDelete, onExport, onAddFiles, actions }: {
+/** "Ahmed Mahmoud", "Ahmed Mahmoud and John Doe", "Ahmed Mahmoud and 2 others" */
+const names = (people: Person[]) => people.length <= 2 ? people.map(p => p.name).join(' and ')
+    : `${people[0].name} and ${people.length - 1} others`;
+
+export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, me, onTaggedOnly, onSuggest, onStop,
+    onRename, onSaveAccess, findPeople, onDelete, onExport, actions }: {
     set: RuleSet;
     matrix: MatrixTactic[];
     lookup: AttackLookup;
     model: AiModel | null;
     busy: boolean;
     choiceMade: boolean;
+    /** The signed-in user's username */
+    me?: string;
     onTaggedOnly: () => void;
     onSuggest: (retry?: boolean, opts?: SuggestOptions) => void;
     onStop: () => void;
     onRename: (name: string) => void;
-    onShare: (shared: boolean) => void;
+    /** Saves who has access; rejects with a message to show in the share dialog */
+    onSaveAccess: (access: { everyone: ShareRole | null; people: { username: string; role: ShareRole }[] }) => Promise<void>;
+    findPeople: (q: string) => Promise<Person[]>;
     onDelete: () => void;
     onExport: () => Promise<boolean>;
-    onAddFiles: () => void;
+    /** Kept so existing callers still fit: adding files to a set has no button any more */
+    onAddFiles?: () => void;
     actions: TableActions;
 }) => {
     const s = set.summary;
+    // What the signed-in user may do; sets from before sharing by person carry only "mine"
+    const isOwner = set.role ? set.role === 'owner' : set.mine;
+    const canEdit = set.can_edit ?? set.mine;
+    const access: RuleSetAccess = set.access ?? { everyone: set.visibility === 'shared' ? 'view' : null, people: [] };
+    const accessText = !isOwner
+        ? `Shared by ${set.owner_name} · You can ${set.role === 'edit' ? 'edit' : 'view'}`
+        : access.everyone ? `Everyone on Nightshift can ${access.everyone === 'edit' ? 'edit' : 'view'}`
+        : access.people.length ? `Shared with ${names(access.people)}` : 'Private';
+    const [sharing, setSharing] = useState(false);
     const [tab, setTab] = useState<'rules' | 'matrix'>('rules');
     const [stateFilter, setStateFilter] = useState<SourceFilter>('all');
     const [tacticFilter, setTacticFilter] = useState<string | null>(null);
@@ -47,7 +67,14 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
     // Distinct techniques in the ATT&CK version in use, for the coverage total
     const techniqueTotal = useMemo(() => new Set(matrix.flatMap(t => t.techniques.map(x => x.t_code))).size, [matrix]);
     const warnings = set.sources.flatMap(x => x.warnings.filter(w => !w.startsWith('Read sheet')).map(w => `${x.file}: ${w}`));
-
+    // The rules the last AI run brought nothing for, with the AI's reason, in the set's order
+    const noMatch = useMemo<NoMatch[]>(() => {
+        const keys = new Set(set.ai_job?.no_match_keys ?? []);
+        return set.rules.filter(r => keys.has(r.key) && r.ai_no_match)
+            .map(r => ({ key: r.key, ruleId: r.rule_id, name: r.name, reason: r.ai_no_match! }));
+    }, [set.ai_job, set.rules]);
+    // A rule opened from elsewhere (the matrix, the AI's reasons): the table, unfiltered, scrolled to it
+    const openRule = (key: string) => { setTab('rules'); setStateFilter('all'); setTacticFilter(null); setFocus(f => ({ key, n: (f?.n ?? 0) + 1 })); };
 
     const saveName = () => {
         setEditing(false);
@@ -56,7 +83,7 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
     };
 
     return (
-        // At least the panel's height, so the coverage matrix can fill what is left below the tabs
+        // At least the panel's height; the coverage matrix sizes itself to the panel below the tabs
         <div className="flex flex-col gap-4 min-w-0 min-h-full">
             <header className="flex flex-wrap items-start gap-x-6 gap-y-3">
                 <div className="flex-1 min-w-[240px]">
@@ -67,7 +94,7 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
                             className="w-full max-w-[640px] h-10 px-2 -mx-2 rounded-lg bg-slate-950/40 border border-cyan-400/60 text-[24px] font-semibold text-white focus:outline-none" />
                     ) : (
                         <h2 className="text-[24px] font-semibold text-white tracking-[-0.01em] leading-tight text-balance [overflow-wrap:anywhere]">
-                            {set.mine ? (
+                            {canEdit ? (
                                 <button type="button" onClick={() => { setName(set.name); setEditing(true); }} title="Rename"
                                     className="text-left rounded-md hover:bg-white/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">{set.name}</button>
                             ) : set.name}
@@ -78,10 +105,16 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
                         <span>{formats}</span>
                         <span>Imported {formatDate(set.created_at)}</span>
                         {set.attack_version && <span>ATT&amp;CK v{set.attack_version}</span>}
-                        <span className="inline-flex items-center gap-1.5">
-                            {set.visibility === 'shared' ? <Users size={13} className="text-cyan-300" /> : <Lock size={13} />}
-                            {set.visibility === 'shared' ? (set.mine ? 'Shared with the team' : `Shared by ${set.owner_name}`) : 'Private'}
-                        </span>
+                        {/* Who has access, in words; it opens the share dialog too */}
+                        <button type="button" onClick={() => setSharing(true)} aria-haspopup="dialog"
+                            className="inline-flex items-center gap-1.5 rounded-sm text-slate-300 hover:text-white hover:underline underline-offset-4 decoration-cyan-400/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
+                            {isOwner && access.people.length > 0 ? (
+                                <span className="flex -space-x-1.5" aria-hidden="true">
+                                    {access.people.slice(0, 3).map(p => <Avatar key={p.username} person={p} size="sm" />)}
+                                </span>
+                            ) : access.everyone || !isOwner ? <Users size={13} className="text-cyan-300" aria-hidden="true" /> : <Lock size={13} aria-hidden="true" />}
+                            {accessText}
+                        </button>
                     </div>
                 </div>
 
@@ -96,27 +129,28 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
                         </div>
                     ) : (
                         <>
-                            {set.mine && (
-                                <>
-                                    <button type="button" onClick={onAddFiles} disabled={busy}
-                                        className={`${ghost} border-slate-500/40 text-slate-200 hover:border-slate-300/60 hover:text-white`}>
-                                        <FilePlus2 size={15} /> Add files
-                                    </button>
-                                    <button type="button" onClick={() => onShare(set.visibility !== 'shared')} disabled={busy}
-                                        className={`${ghost} border-slate-500/40 text-slate-200 hover:border-slate-300/60 hover:text-white`}>
-                                        {set.visibility === 'shared' ? <><Lock size={15} /> Make private</> : <><Users size={15} /> Share</>}
-                                    </button>
-                                    <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} aria-label="Delete this rule set" title="Delete"
-                                        className={`${ghost} px-2.5 border-slate-500/40 text-slate-300 hover:border-rose-400/60 hover:text-rose-200`}>
-                                        <Trash2 size={15} />
-                                    </button>
-                                </>
+                            {/* Share, then Delete: a pair of icon buttons in the same style */}
+                            <button type="button" onClick={() => setSharing(true)} aria-haspopup="dialog"
+                                aria-label={`${isOwner ? 'Share' : 'Who has access'}. ${accessText}`} title={isOwner ? 'Share' : 'Who has access'}
+                                className={`${ghost} px-2.5 border-slate-500/40 text-slate-300 hover:border-cyan-400/60 hover:bg-cyan-500/10 hover:text-white`}>
+                                <ShareIcon size={15} />
+                            </button>
+                            {isOwner && (
+                                <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} aria-label="Delete this rule set" title="Delete"
+                                    className={`${ghost} px-2.5 border-slate-500/40 text-slate-300 hover:border-rose-400/60 hover:text-rose-200`}>
+                                    <Trash2 size={15} />
+                                </button>
                             )}
                             <ExcelExportButton onExport={onExport} />
                         </>
                     )}
                 </div>
             </header>
+
+            {sharing && (
+                <ShareDialog setName={set.name} owner={set.owner} ownerName={set.owner_name} me={me} myRole={isOwner ? 'owner' : set.role}
+                    access={access} findPeople={findPeople} onSave={onSaveAccess} onClose={() => setSharing(false)} />
+            )}
 
             {warnings.length > 0 && (
                 <ul className="text-[13px] text-slate-400 leading-relaxed">
@@ -131,7 +165,8 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
 
             {/* The AI, right after the summary that says how many rules are not mapped: the choice, its
                 progress, or a line naming the model and offering suggestions */}
-            <AiSection summary={s} job={set.ai_job} model={model} mine={set.mine} choiceMade={choiceMade} busy={busy} ruleCount={set.rules.length}
+            <AiSection summary={s} job={set.ai_job} model={model} mine={canEdit} choiceMade={choiceMade} busy={busy} ruleCount={set.rules.length}
+                noMatch={noMatch} onOpenRule={openRule}
                 onTaggedOnly={onTaggedOnly} onSuggest={onSuggest} onStop={onStop}
                 onReview={() => { setTab('rules'); setStateFilter('review'); setTacticFilter(null); }} />
 
@@ -147,15 +182,13 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, onTa
                         </button>
                     ))}
                 </div>
-                <div role="tabpanel" id={`rules-panel-${tab}`} aria-labelledby={`rules-tab-${tab}`}
-                    className={cn(tab === 'matrix' && 'relative flex-1 min-h-[280px]')}>
+                <div role="tabpanel" id={`rules-panel-${tab}`} aria-labelledby={`rules-tab-${tab}`}>
                 {tab === 'rules' ? (
-                    <RulesTable rules={set.rules} sources={set.sources} lookup={lookup} mine={set.mine} busy={busy}
+                    <RulesTable rules={set.rules} sources={set.sources} lookup={lookup} mine={canEdit} busy={busy}
                         ai={{ ready: !!model?.configured, job: set.ai_job }}
                         stateFilter={stateFilter} tacticFilter={tacticFilter} onClearTactic={() => setTacticFilter(null)} onClearSource={() => setStateFilter('all')} actions={actions} focus={focus} />
                 ) : (
-                    <CoverageMatrixTab matrix={matrix} rules={set.rules}
-                        onOpenRule={key => { setTab('rules'); setStateFilter('all'); setTacticFilter(null); setFocus(f => ({ key, n: (f?.n ?? 0) + 1 })); }} />
+                    <CoverageMatrixTab matrix={matrix} rules={set.rules} setName={set.name} anchorId="rules-tab-matrix" onOpenRule={openRule} />
                 )}
                 </div>
             </div>

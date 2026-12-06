@@ -307,12 +307,31 @@ const BentoStatCard = ({ icon: Icon, label, value, subValue, color, children, cl
                 <Icon size={15} className={cn("transition-colors duration-300", iconColor, "group-hover:text-white/80")} />
             </div>
             {value !== undefined && (
-                <p
-                    onMouseEnter={(e) => { if (!isHovered) setMousePos({ x: e.clientX, y: e.clientY }); keepOpen(); }}
-                    onMouseLeave={closeSoon}
-                    className={cn("text-3xl font-bold font-mono tracking-tight leading-none relative z-10 transition-transform duration-300 group-hover:translate-x-0.5", numColor, !!hoverDetail && "cursor-help")}
-                >
-                    {value}
+                <p className={cn("text-3xl font-bold font-mono tracking-tight leading-none relative z-10", numColor)}>
+                    {hoverDetail ? (
+                        // Only the number opens the details (not the whole card): a dotted underline says
+                        // it holds more; pointer, keyboard focus and a tap all open it
+                        <span
+                            role="button"
+                            tabIndex={0}
+                            aria-expanded={isHovered}
+                            aria-label={`${label}: ${value}. Show the details`}
+                            onMouseEnter={(e) => { if (!isHovered) setMousePos({ x: e.clientX, y: e.clientY }); keepOpen(); }}
+                            onMouseLeave={closeSoon}
+                            onFocus={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMousePos({ x: r.left + r.width / 2, y: r.bottom }); keepOpen(); }}
+                            onBlur={closeSoon}
+                            onClick={(e) => { if (isHovered) { setIsHovered(false); return; } setMousePos({ x: e.clientX, y: e.clientY }); keepOpen(); }}
+                            onKeyDown={(e) => { if (e.key === 'Escape') setIsHovered(false); }}
+                            className={cn(
+                                "inline-block cursor-help rounded-sm underline decoration-dotted decoration-2 underline-offset-[7px] transition-colors duration-200",
+                                color === 'rose' ? 'decoration-rose-400/50' : 'decoration-cyan-400/50',
+                                "hover:decoration-solid hover:decoration-current focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70 focus-visible:ring-offset-4 focus-visible:ring-offset-transparent",
+                                isHovered && "decoration-solid decoration-current"
+                            )}
+                        >
+                            {value}
+                        </span>
+                    ) : value}
                 </p>
             )}
             {subValue && <p className="text-xs text-slate-500 mt-1.5 relative z-10 font-mono">{subValue}</p>}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Users, Fingerprint, BarChart3, Unplug, Settings, Crosshair } from 'lucide-react';
+import { LayoutDashboard, Users, Fingerprint, BarChart3, Unplug, Settings, Crosshair, Radar } from 'lucide-react';
 import { useSocAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { BRAND } from '../brand';
@@ -178,6 +178,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isCollapsed, setIsCollapsed, a
             <nav className="flex-1 py-6 flex flex-col gap-1 overflow-hidden">
                 <NavItem icon={LayoutDashboard} label="MONITORING" active={activeTab === 'MONITORING'} isCollapsed={isCollapsed} onClick={() => setActiveTab('MONITORING')} />
                 <NavItem icon={BarChart3} label="STATISTICS" active={activeTab === 'STATISTICS'} isCollapsed={isCollapsed} onClick={() => setActiveTab('STATISTICS')} />
+                {/* SIEM rules mapped to MITRE ATT&CK; every role, like Statistics */}
+                <NavItem icon={Radar} label="DETECTION COVERAGE" active={activeTab === 'DETECTION COVERAGE'} isCollapsed={isCollapsed} onClick={() => setActiveTab('DETECTION COVERAGE')} />
                 {isSocAdmin && (
                     <>
                         <NavItem icon={Users} label="USERS MANAGEMENT" active={activeTab === 'USERS MANAGEMENT'} isCollapsed={isCollapsed} onClick={() => setActiveTab('USERS MANAGEMENT')} />

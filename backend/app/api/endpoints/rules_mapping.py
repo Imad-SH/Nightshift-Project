@@ -1,5 +1,5 @@
 """
-Rules mapping (Statistics > Rules mapping): import SIEM rule exports, map them to MITRE ATT&CK,
+Rules mapping (the Detection Coverage section): import SIEM rule exports, map them to MITRE ATT&CK,
 review AI suggestions for untagged rules, export the mapping as an Excel workbook.
 """
 import logging
@@ -8,13 +8,14 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user
+from app.services.keycloak_service import keycloak_service
 from app.services.rules_mapping import ai, store
 from app.services.rules_mapping.excel import build_workbook
 from app.services.rules_mapping.parsers import ParseError, ParsedFile, parse_upload
@@ -37,7 +38,7 @@ def _errors(e: Exception):
     if isinstance(e, store.NotFound):
         return HTTPException(status_code=404, detail="Rule set not found")
     if isinstance(e, store.Forbidden):
-        return HTTPException(status_code=403, detail="Only the analyst who imported this rule set can change it")
+        return HTTPException(status_code=403, detail=str(e) or "Only the analyst who imported this rule set can change it")
     if isinstance(e, store.Conflict):
         return HTTPException(status_code=409, detail=str(e))
     if isinstance(e, (ValueError, ParseError)):
@@ -66,6 +67,18 @@ async def ai_model(user: Dict[str, Any] = Depends(get_current_user)):
     """The model AI suggestions use, so the page can say where rule text goes."""
     info = ai.model_info()
     return {"model": info["model"], "local": info["local"], "host": info["host"], "configured": info["configured"]}
+
+
+@router.get("/people")
+async def find_people(q: str = Query("", max_length=100), user: Dict[str, Any] = Depends(get_current_user)):
+    """People on the platform a rule set can be shared with: name and username only, the asker left out."""
+    me = _user(user)
+    try:
+        people = await keycloak_service.search_users(q, limit=25)
+    except Exception as e:
+        logger.warning(f"[Rules mapping] User directory unavailable: {e}")
+        raise HTTPException(status_code=503, detail="The list of Nightshift users could not be loaded. Try again in a moment.")
+    return [p for p in people if p["username"] != me]
 
 
 @router.get("")
@@ -123,6 +136,48 @@ async def update_rule_set(set_id: str, body: MetaUpdate, db: AsyncSession = Depe
         return await store.update_meta(db, set_id, _user(user), body.name, body.visibility)
     except Exception as e:
         raise _errors(e) or e
+
+
+class Person(BaseModel):
+    username: str = Field(min_length=1, max_length=200)
+    role: str = Field("view", pattern="^(view|edit)$")
+
+
+class Access(BaseModel):
+    everyone: Optional[str] = Field(None, pattern="^(view|edit)$")
+    people: List[Person] = Field(default_factory=list, max_length=store.MAX_PEOPLE)
+
+
+@router.put("/{set_id}/access")
+async def set_access(set_id: str, body: Access, db: AsyncSession = Depends(get_db),
+                     user: Dict[str, Any] = Depends(get_current_user)):
+    """Who has access (the owner only): everyone on the platform, and each person with view or edit."""
+    username = _user(user)
+    try:
+        row = await store.get_set(db, set_id, username, need=store.OWNER)
+        known = {s.username: s.name for s in row.shares}
+        people = []
+        for person in body.people:
+            if person.username == row.owner:
+                continue
+            name = known.get(person.username)
+            if name is None:
+                # Someone new: they must be a Nightshift user, and their name is kept for the list
+                found = await keycloak_service.find_user(person.username)
+                if not found:
+                    raise ValueError(f"No Nightshift user is called “{person.username}”")
+                name = found["name"]
+            people.append({"username": person.username, "role": person.role, "name": name})
+        result = await store.set_access(db, set_id, username, body.everyone, people)
+    except Exception as e:
+        err = _errors(e)
+        if err:
+            raise err
+        logger.exception("[Rules mapping] Sharing failed")
+        raise HTTPException(status_code=503, detail="Sharing could not be saved: the list of Nightshift users could not be reached.")
+    logger.info(f"[Rules mapping] {username} set access on {set_id}: everyone={body.everyone}, "
+                f"{len(result['access']['people'])} people")
+    return result
 
 
 @router.delete("/{set_id}")

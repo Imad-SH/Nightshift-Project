@@ -1,4 +1,4 @@
-// Rules mapping (Statistics > Rules mapping): the API client and the coverage arithmetic the views share.
+// Rules mapping (Detection Coverage (rules mapping)): the API client and the coverage arithmetic the views share.
 // The backend reads SIEM rule exports, maps them to ATT&CK and keeps them as rule sets
 // (backend/app/api/endpoints/rules_mapping.py).
 import { apiBase } from '../config';
@@ -35,9 +35,9 @@ export interface MappedRule {
     replaced_ids?: Record<string, string>;
     /** The file's description was the rule's name (Wazuh), so it is kept once, as the name */
     description_is_name?: boolean;
-    /** Tactics named in brackets in the rule's name, LogRhythm style: "[CredAcc]" */
-    tactics_from_name?: string[];
     ai_done?: boolean;
+    /** The AI's own reason, in one sentence, when its last answer for this rule brought nothing new */
+    ai_no_match?: string;
 }
 
 /** The fields of a rule the detail shows, and "attack" for its ATT&CK tags. */
@@ -49,7 +49,7 @@ export interface RuleSetSummary {
     rules: number;
     mapped: number;       // at least one accepted technique
     review: number;       // AI suggestions waiting
-    tactic_only: number;  // only tactic-level tags (e.g. LogRhythm "[CredAcc]")
+    tactic_only: number;  // a tactic but no technique in the file
     unmapped: number;
     pending_mappings: number;
     techniques: number;
@@ -71,12 +71,26 @@ export interface AiJob {
     /** What the run covered: rules not mapped yet, all rules, or rules picked one by one */
     scope?: 'unmapped' | 'all' | 'rules';
     rule_keys?: string[];
+    /** The rules this run brought nothing new for */
+    no_match_keys?: string[];
     model: string;
     local: boolean;
     error?: string;
     started_at: string;
     updated_at: string;
 }
+
+/** What someone may do with a rule set they were given access to. */
+export type ShareRole = 'view' | 'edit';
+
+/** A person on the platform, as the share dialog lists them. */
+export interface Person { username: string; name: string }
+
+/** A person a rule set is shared with, and what they may do. */
+export interface SharePerson extends Person { role: ShareRole }
+
+/** Who has access: everyone on the platform (and what they may do), and each person. */
+export interface RuleSetAccess { everyone: ShareRole | null; people: SharePerson[] }
 
 export interface RuleSetInfo {
     id: string;
@@ -85,6 +99,10 @@ export interface RuleSetInfo {
     owner_name: string;
     visibility: 'private' | 'shared';
     mine: boolean;
+    /** What the signed-in user may do: own it, edit it, or only view it */
+    role?: 'owner' | ShareRole | null;
+    can_edit?: boolean;
+    access?: RuleSetAccess;
     /** fields: where the reader took each field from, in words ("the “Rule Description” column") */
     sources: { file: string; format: string; rules: number; warnings: string[]; fields?: Partial<Record<RuleField, string>> }[];
     summary: RuleSetSummary;
@@ -267,6 +285,11 @@ export const rulesApi = {
     update: (token: string, id: string, patch: { name?: string; visibility?: 'private' | 'shared' }) =>
         call<RuleSetInfo>(token, `/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
     remove: (token: string, id: string) => call<{ deleted: string }>(token, `/${id}`, { method: 'DELETE' }),
+    /** People on the platform to share with, matching a name or username (the signed-in user left out). */
+    people: (token: string, q: string) => call<Person[]>(token, `/people?q=${encodeURIComponent(q)}`),
+    /** Who has access (the owner only); people left out lose their access. */
+    setAccess: (token: string, id: string, access: { everyone: ShareRole | null; people: { username: string; role: ShareRole }[] }) =>
+        call<RuleSetInfo>(token, `/${id}/access`, { method: 'PUT', body: JSON.stringify(access) }),
     review: (token: string, id: string, decisions: { rule: string; mapping: string; action: 'accept' | 'reject' }[],
         bulk?: { action: 'accept' | 'reject'; min_confidence?: number; rules?: string[] }) =>
         call<RuleSet & { changed: number }>(token, `/${id}/review`, { method: 'POST', body: JSON.stringify({ decisions, bulk }) }),

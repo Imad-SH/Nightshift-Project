@@ -68,7 +68,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
         localUrl: 'http://localhost:11434/v1/',
         localAgent1Model: 'llama3',
         localAgent3Model: 'llama3',
-        // Statistics > Rules mapping (empty = Agent-03's model)
+        // Detection Coverage (rules mapping) (empty = Agent-03's model)
         rulesMappingModel: '',
         rulesMappingPrompt: '',
         localRulesMappingModel: ''
@@ -739,7 +739,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                         {[
                                             { id: 'agent1', label: 'Agent-01', sub: 'IoC Extraction' },
                                             { id: 'agent3', label: 'Agent-03', sub: 'Analysis & Final Verdict' },
-                                            // Statistics > Rules mapping: suggests ATT&CK techniques for imported rules; empty = Agent-03's model
+                                            // Detection Coverage (rules mapping): suggests ATT&CK techniques for imported rules; empty = Agent-03's model
                                             { id: 'rulesMapping', label: 'Rules mapping', sub: 'ATT&CK suggestions for imported rules' }
                                         ].map((ag) => {
                                             const currentModelValue = arch === 'API' 

@@ -7,11 +7,40 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 /** What the last finished run brought, in a few words. */
 const lastRun = (job: AiJob) => {
     const asked = job.scope === 'rules' && job.total === 1 ? 'the rule you picked' : plural(job.total, 'rule');
-    if (job.suggested) return `Last run: ${plural(job.suggested, 'new suggestion')} for ${asked}.`;
+    const none = job.no_match_keys?.length ?? 0;
+    if (job.suggested) return `Last run: ${plural(job.suggested, 'new suggestion')} for ${asked}${none ? `; no suggestion for ${plural(none, 'rule')}` : ''}.`;
     return job.repeated
         ? `Last run: nothing new for ${asked}; the AI only repeated mappings already there or rejected.`
         : `Last run: the AI had no suggestion for ${asked}.`;
 };
+
+/** A rule the last run brought nothing for, with the AI's reason. */
+export interface NoMatch { key: string; ruleId: string; name: string; reason: string }
+
+/** The AI's reasons for the rules its last run brought nothing for; each rule opens in the table. */
+const NoMatchList = ({ items, onOpenRule }: { items: NoMatch[]; onOpenRule: (key: string) => void }) => (
+    <div id="ai-no-match" className="basis-full flex flex-col gap-2 pt-3 pb-1 border-t border-cyan-500/15">
+        <div className="flex flex-col gap-0.5">
+            <h4 className="flex items-center gap-1.5 text-[14px] font-semibold text-slate-100">
+                <Sparkles size={14} aria-hidden="true" style={{ color: '#a5c1fb' }} />
+                Why the AI made no suggestion
+            </h4>
+            <p className="text-[13px] text-slate-400 leading-relaxed">The AI’s own explanation for each rule. Open a rule to add a technique by hand or ask the AI again.</p>
+        </div>
+        <ul className="max-h-[320px] overflow-y-auto overscroll-contain cyber-scrollbar divide-y divide-cyan-500/10 pr-1">
+            {items.map(item => (
+                <li key={item.key} className="py-2.5 flex flex-col gap-1 min-w-0">
+                    <button type="button" onClick={() => onOpenRule(item.key)}
+                        className="self-start text-left text-[13px] font-medium text-slate-100 hover:text-cyan-200 hover:underline underline-offset-4 decoration-cyan-400/50 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70 [overflow-wrap:anywhere]">
+                        {item.ruleId && <span translate="no" className="font-mono text-[12px] text-cyan-300 mr-2">{item.ruleId}</span>}
+                        {item.name}
+                    </button>
+                    <p className="text-[13px] text-slate-300 leading-relaxed max-w-[90ch] text-pretty">{item.reason}</p>
+                </li>
+            ))}
+        </ul>
+    </div>
+);
 
 /**
  * "Get AI suggestions" for the whole set, as a menu of two scopes: the rules not mapped yet (again,
@@ -87,7 +116,7 @@ const shortName = (model: AiModel) => model.model.split('/').pop() || model.mode
  * What to do about rules the export left without ATT&CK techniques: keep the tagged ones only, or ask
  * the AI for suggestions; then the AI job's progress and outcome.
  */
-export const AiSection = ({ summary, job, model, mine, choiceMade, busy, ruleCount, onTaggedOnly, onSuggest, onStop, onReview }: {
+export const AiSection = ({ summary, job, model, mine, choiceMade, busy, ruleCount, noMatch = [], onTaggedOnly, onSuggest, onStop, onReview, onOpenRule }: {
     summary: RuleSetSummary;
     job: AiJob | null;
     model: AiModel | null;
@@ -96,12 +125,16 @@ export const AiSection = ({ summary, job, model, mine, choiceMade, busy, ruleCou
     busy: boolean;
     /** Rules in the set, for the "All rules" choice */
     ruleCount: number;
+    /** The rules the last run brought nothing for, with the AI's reason */
+    noMatch?: NoMatch[];
     onTaggedOnly: () => void;
     onSuggest: (retry?: boolean, opts?: SuggestOptions) => void;
     onStop: () => void;
     onReview: () => void;
+    onOpenRule?: (key: string) => void;
 }) => {
     const untagged = summary.unmapped + summary.tactic_only;
+    const [whyOpen, setWhyOpen] = useState(false);
 
     if (job?.status === 'running') {
         const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
@@ -169,10 +202,18 @@ export const AiSection = ({ summary, job, model, mine, choiceMade, busy, ruleCou
                     <span className="text-[13px] text-slate-300">AI suggestions are not set up yet. An administrator can choose a model in LLM Settings.</span>
                 )}
                 {job?.status === 'done' && <span className="text-[13px] text-slate-400">{lastRun(job)}</span>}
+                {job?.status === 'done' && noMatch.length > 0 && onOpenRule && (
+                    <button type="button" onClick={() => setWhyOpen(o => !o)} aria-expanded={whyOpen} aria-controls={whyOpen ? 'ai-no-match' : undefined}
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-cyan-300 hover:text-white rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
+                        {whyOpen ? 'Hide why' : 'See why'}
+                        <ChevronDown size={14} aria-hidden="true" className={`transition-transform duration-150 ${whyOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                )}
                 <span className="flex-1" />
                 {mine && model?.configured && (
                     <SuggestMenu notMapped={untagged} askable={Math.max(0, ruleCount - summary.review)} busy={busy} onSuggest={onSuggest} />
                 )}
+                {whyOpen && job?.status === 'done' && noMatch.length > 0 && onOpenRule && <NoMatchList items={noMatch} onOpenRule={onOpenRule} />}
             </section>
         );
     }

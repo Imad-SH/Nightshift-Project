@@ -12,7 +12,6 @@ import {
 
 import { startOfDay, startOfMonth, endOfMonth, addMonths, format } from 'date-fns';
 import { MitreMatrix } from './MitreMatrix';
-import { RulesMapping } from './rulesMapping/RulesMapping';
 import { TimeFilterControl, type RelativeTime } from './TimeFilterControl';
 import { toLocalInput } from '../utils/timeRange';
 import { apiBase } from '../config';
@@ -415,11 +414,8 @@ const StatCard = ({ label, value, sub, color, tooltip, isLoading }: any) => (
 
 
 
-// The Rules mapping tool opens over the statistics as a sub-page (shown in the header's breadcrumb)
-export const RULES_MAPPING_TAB = 'RULES MAPPING';
-
-export const SOCStatistics: React.FC<{ subTab?: string | null; onSubTabChange?: (tab: string | null) => void }> = ({ subTab, onSubTabChange }) => {
-    const rulesMappingOpen = subTab === RULES_MAPPING_TAB;
+// Rules mapping moved to its own section, Detection Coverage; the props stay so existing callers still fit
+export const SOCStatistics: React.FC<{ subTab?: string | null; onSubTabChange?: (tab: string | null) => void }> = () => {
     const { alerts } = useSocket();
     // REMOVED activeView state as we only have STATISTICS now
     
@@ -517,15 +513,12 @@ export const SOCStatistics: React.FC<{ subTab?: string | null; onSubTabChange?: 
 
     return (
         <div className="h-full w-full relative overflow-hidden flex flex-col">
-            {/* Rules mapping replaces the statistics while open; the statistics stay mounted, so their
-                scroll position and time range are as they were on the way back */}
-            {rulesMappingOpen && <RulesMapping onBack={() => onSubTabChange?.(null)} />}
             <motion.div
                 key="stats"
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -20 }}
-                className={`flex-1 overflow-y-auto custom-scrollbar snap-y snap-mandatory scroll-smooth${rulesMappingOpen ? ' hidden' : ''}`}
+                className="flex-1 overflow-y-auto custom-scrollbar snap-y snap-mandatory scroll-smooth"
             >
                 {/* SECTION 1: Standard Dashboard View */}
                         <section className="h-full min-h-full snap-start flex flex-col gap-4 p-5">
@@ -673,7 +666,6 @@ export const SOCStatistics: React.FC<{ subTab?: string | null; onSubTabChange?: 
                                 setRelativeTime={setRelativeTime}
                                 month={monthlyNavigator}
                                 setMonth={setMonthlyNavigator}
-                                onOpenRulesMapping={onSubTabChange ? () => onSubTabChange(RULES_MAPPING_TAB) : undefined}
                             />
                         </section>
                     </motion.div>

@@ -167,6 +167,8 @@ const RuleDetail = ({ rule, lookup, mine, busy, actions, fields, ai }: {
         : job?.status === 'failed' ? `The AI could not answer: ${job.error || 'no response from the model'}.`
         : job?.status !== 'done' ? null
         : job.suggested ? `The AI added ${job.suggested === 1 ? 'a suggestion' : `${job.suggested} suggestions`} above, waiting for your review.`
+        // The AI's own reason, shown above, says it better than a generic line
+        : rule.ai_no_match ? null
         : job.repeated ? 'Nothing new: the AI only suggested mappings this rule already has or that were rejected.'
         : 'The AI had no suggestion for this rule.';
     const live = rule.mappings.filter(m => m.status !== 'rejected');
@@ -174,7 +176,7 @@ const RuleDetail = ({ rule, lookup, mine, busy, actions, fields, ai }: {
     const from = (key: RuleField) => fields[key];
     const replaced = Object.entries(rule.replaced_ids ?? {});
     const tagIntro = fields.attack
-        ? `Read from ${fields.attack}${rule.tactics_from_name?.length ? ', and from the tactic abbreviations in brackets in the rule’s name' : ''}.`
+        ? `Read from ${fields.attack}.`
         : `These ATT&CK tags came with the rule in ${rule.source}.`;
 
     return (
@@ -310,6 +312,18 @@ const RuleDetail = ({ rule, lookup, mine, busy, actions, fields, ai }: {
                     </div>
                     );
                 })}
+                {rule.ai_no_match && (
+                    <div className="flex flex-col gap-2">
+                        <h5 className="flex items-center gap-1.5 text-[14px] font-semibold text-slate-100">
+                            <Sparkles size={14} aria-hidden="true" style={{ color: '#a5c1fb' }} />
+                            Why the AI made no suggestion
+                        </h5>
+                        <Prose text={rule.ai_no_match} />
+                        <p className="text-[13px] text-slate-400 leading-relaxed text-pretty max-w-[70ch]">
+                            The AI’s own explanation of its last answer for this rule.{mine && ' You can still add a technique by hand.'}
+                        </p>
+                    </div>
+                )}
                 {mine && (picking ? (
                     <TechniquePicker lookup={lookup} busy={busy} onCancel={() => setPicking(null)}
                         onPick={(tactic, code) => { actions.add(rule.key, tactic, code, picking.replaces); setPicking(null); }} />

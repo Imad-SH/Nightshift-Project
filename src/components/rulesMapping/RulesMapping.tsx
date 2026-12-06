@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ArrowLeft, Loader2, Lock, Search, Upload, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Reorder } from 'framer-motion';
+import { AlertCircle, ArrowLeft, GripVertical, Loader2, Lock, Search, Upload, Users } from 'lucide-react';
 import { cn } from '../DashboardLayout';
 import { useSocAuth } from '../../contexts/AuthContext';
 import { apiBase } from '../../config';
@@ -12,6 +13,7 @@ import type { AiModel, MatrixTactic, RuleSet, RuleSetInfo } from '../../utils/ru
 const glass = 'bg-gradient-to-br from-slate-800/40 via-cyan-900/10 to-slate-900/40 backdrop-blur-[12px] border border-cyan-500/30 rounded-[20px]';
 const SELECTED_KEY = 'rulesMapping.selected';
 const choiceKey = (id: string) => `rulesMapping.taggedOnly.${id}`;
+const orderKey = (user?: string) => `rulesMapping.order.${user || 'me'}`;
 
 const readStore = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const writeStore = (key: string, value: string | null) => {
@@ -32,10 +34,23 @@ const formatList = (formats: string[]) => {
     return `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`;
 };
 
-/** Statistics > Rules mapping: a library of imported SIEM rule sets and the open one. */
-export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
-    const { token } = useSocAuth();
+/**
+ * Detection Coverage (its own section, open to every role): a library of imported SIEM rule sets and the
+ * open one, mapped to MITRE ATT&CK. onBack shows a link back to wherever it was opened from, if anywhere.
+ */
+export const RulesMapping = ({ onBack }: { onBack?: () => void } = {}) => {
+    const { token, user } = useSocAuth();
+    const me: string | undefined = user?.preferred_username;
     const [sets, setSets] = useState<RuleSetInfo[] | null>(null);
+    // The library's order as the analyst arranged it, saved for them in this browser
+    const [order, setOrder] = useState<string[]>(() => {
+        try { const saved = JSON.parse(readStore(orderKey(me)) || '[]'); return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === 'string') : []; }
+        catch { return []; }
+    });
+    useEffect(() => { if (order.length) writeStore(orderKey(me), JSON.stringify(order.slice(0, 500))); }, [order, me]);
+    // Whether the pointer is dragging a row (so letting go is not a click), and where a keyboard move went
+    const dragged = useRef(false);
+    const [moved, setMoved] = useState('');
     const [selected, setSelected] = useState<string | null>(() => readStore(SELECTED_KEY));
     const [current, setCurrent] = useState<RuleSet | null>(null);
     const [matrix, setMatrix] = useState<MatrixTactic[]>([]);
@@ -151,8 +166,19 @@ export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
         catch (e) { setError(message(e)); return false; }
     };
 
-    const mine = (sets ?? []).filter(s => s.mine);
-    const others = (sets ?? []).filter(s => !s.mine);
+    // The analyst's own order of the library (dragged by hand), kept per user in this browser; sets not
+    // placed yet (newly imported or shared) come first, newest first, as the server lists them
+    const ordered = (list: RuleSetInfo[]) => {
+        const at = new Map(order.map((id, i) => [id, i]));
+        return [...list].sort((a, b) => {
+            const pa = at.get(a.id), pb = at.get(b.id);
+            if (pa === undefined || pb === undefined) return pa === pb ? 0 : pa === undefined ? -1 : 1;
+            return pa - pb;
+        });
+    };
+    const reorder = (ids: string[]) => setOrder(prev => [...ids, ...prev.filter(id => !ids.includes(id))]);
+    const mine = ordered((sets ?? []).filter(s => s.mine));
+    const others = ordered((sets ?? []).filter(s => !s.mine));
     // "Keep tagged rules only" is remembered per set in this browser (choiceTick re-reads it)
     const choiceMade = !!current && choiceTick >= 0 && readStore(choiceKey(current.id)) === '1';
 
@@ -170,15 +196,18 @@ export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
         const review = s.summary.review ?? 0;
         const share = (n: number) => (total ? (n / total) * 100 : 0);
         return (
-            <li key={s.id}>
-                <button type="button" onClick={() => { setSelected(s.id); setMode('set'); }} aria-current={active ? 'page' : undefined}
+                // A drag that ends on the row is not a click
+                <button type="button" onClick={() => { if (dragged.current) return; setSelected(s.id); setMode('set'); }} aria-current={active ? 'page' : undefined}
                     className={cn('w-full text-left rounded-xl px-3 py-3 flex flex-col gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70',
                         active ? 'bg-cyan-500/[0.10] ring-1 ring-inset ring-cyan-400/45' : 'hover:bg-white/[0.04]')}>
                     <span className="flex items-start gap-3">
                         <span className={cn('flex-1 min-w-0 text-[14px] font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]', active ? 'text-white' : 'text-slate-100')}>{s.name}</span>
                         <span className="shrink-0 mt-[3px] inline-flex items-center gap-1 text-[12px] text-slate-400">
-                            {s.visibility === 'shared' ? <Users size={12} className="text-cyan-300" aria-hidden="true" /> : <Lock size={12} aria-hidden="true" />}
-                            {s.visibility === 'shared' ? (s.mine ? 'Shared' : s.owner_name) : 'Private'}
+                            {s.visibility === 'shared' || s.access?.people.length || !s.mine ? <Users size={12} className="text-cyan-300" aria-hidden="true" /> : <Lock size={12} aria-hidden="true" />}
+                            {!s.mine ? s.owner_name
+                                : s.visibility === 'shared' ? 'Everyone'
+                                : s.access?.people.length ? `${s.access.people.length} ${s.access.people.length === 1 ? 'person' : 'people'}`
+                                : 'Private'}
                         </span>
                     </span>
                     <span className="text-[13px] text-slate-400 truncate">
@@ -195,18 +224,59 @@ export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
                         </span>
                     </span>
                 </button>
-            </li>
+        );
+    };
+
+    /** Moves a rule set one place up or down from the keyboard, and says where it went. */
+    const moveByKey = (list: RuleSetInfo[], index: number, e: React.KeyboardEvent) => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        const to = index + (e.key === 'ArrowUp' ? -1 : 1);
+        if (to < 0 || to >= list.length) return;
+        const ids = list.map(s => s.id);
+        [ids[index], ids[to]] = [ids[to], ids[index]];
+        reorder(ids);
+        setMoved(`${list[index].name}, position ${to + 1} of ${list.length}`);
+    };
+
+    /**
+     * A group of the library. Rows can be dragged by hand to change their place (or moved with the arrow
+     * keys from the grip that shows in the margin); while a search filters the list, it stays as it is.
+     */
+    const libraryList = (list: RuleSetInfo[]) => {
+        if (q || list.length < 2) {
+            return <ul className="flex flex-col gap-1">{list.filter(matching).map(s => <li key={s.id}>{libraryRow(s)}</li>)}</ul>;
+        }
+        return (
+            <Reorder.Group as="ul" axis="y" values={list.map(s => s.id)} onReorder={reorder} className="flex flex-col gap-1">
+                {list.map((s, i) => (
+                    <Reorder.Item key={s.id} value={s.id} as="li" className="group/drag relative rounded-xl select-none"
+                        style={{ backgroundColor: 'rgba(8, 20, 30, 0)' }}
+                        whileDrag={{ scale: 1.02, zIndex: 10, backgroundColor: 'rgba(8, 20, 30, 0.96)', boxShadow: '0 12px 28px rgba(0, 0, 0, 0.45)' }}
+                        onDragStart={() => { dragged.current = true; }}
+                        onDragEnd={() => { window.setTimeout(() => { dragged.current = false; }, 0); }}>
+                        {libraryRow(s)}
+                        <button type="button" aria-label={`Move ${s.name}`} aria-describedby="rule-set-move-hint" title="Drag to reorder"
+                            onKeyDown={e => moveByKey(list, i, e)}
+                            className="absolute -left-2.5 top-1/2 -translate-y-1/2 w-2.5 h-8 inline-flex items-center justify-center rounded text-slate-300 opacity-0 group-hover/drag:opacity-100 focus-visible:opacity-100 hover:text-white cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
+                            <GripVertical size={12} aria-hidden="true" />
+                        </button>
+                    </Reorder.Item>
+                ))}
+            </Reorder.Group>
         );
     };
 
     return (
         <div className="h-full min-h-0 grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] 2xl:grid-cols-[340px_minmax(0,1fr)] gap-4 p-5">
             <aside className={cn(glass, 'min-h-0 flex flex-col overflow-hidden')} aria-label="Rule sets">
-                <div className="px-4 pt-3 pb-4 flex flex-col gap-3 border-b border-cyan-500/15">
-                    <button type="button" onClick={onBack}
-                        className="self-start -ml-2 h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-[13px] text-slate-400 hover:text-white hover:bg-white/[0.05] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
-                        <ArrowLeft size={15} aria-hidden="true" /> ATT&amp;CK heatmap
-                    </button>
+                <div className={cn('px-4 pb-4 flex flex-col gap-3 border-b border-cyan-500/15', onBack ? 'pt-3' : 'pt-4')}>
+                    {onBack && (
+                        <button type="button" onClick={onBack}
+                            className="self-start -ml-2 h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-[13px] text-slate-400 hover:text-white hover:bg-white/[0.05] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70">
+                            <ArrowLeft size={15} aria-hidden="true" /> ATT&amp;CK heatmap
+                        </button>
+                    )}
                     <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2 min-w-0">
                             <h1 className="text-[18px] font-semibold text-white">Rule sets</h1>
@@ -240,11 +310,13 @@ export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
                         </p>
                     )}
                     {others.length > 0 && mine.length > 0 && <h2 className="px-3 pb-1.5 text-[12px] font-medium text-slate-400">Your rule sets</h2>}
-                    {mine.length > 0 && <ul className="flex flex-col gap-1">{mine.filter(matching).map(libraryRow)}</ul>}
+                    {mine.length > 0 && libraryList(mine)}
                     {others.length > 0 && <>
                         <h2 className={cn('px-3 pb-1.5 text-[12px] font-medium text-slate-400', mine.length > 0 && 'pt-4')}>Shared with you</h2>
-                        <ul className="flex flex-col gap-1">{others.filter(matching).map(libraryRow)}</ul>
+                        {libraryList(others)}
                     </>}
+                    <span id="rule-set-move-hint" className="sr-only">Drag to change its place in the list, or use the up and down arrow keys.</span>
+                    <span role="status" aria-live="polite" className="sr-only">{moved}</span>
                     {q && sets && !sets.some(matching) && (
                         <p className="px-3 py-3 text-[13px] text-slate-400">No rule set matches “{query.trim()}”.</p>
                     )}
@@ -252,7 +324,7 @@ export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
                 {sets && sets.length > 0 && (
                     <p className="px-4 py-3 border-t border-cyan-500/10 flex items-start gap-2 text-[12px] text-slate-400 leading-relaxed">
                         <Lock size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-                        A private set is seen only by whoever imported it; sharing it lets your team open it.
+                        A private set is seen only by whoever imported it. Share it with chosen people, or with everyone on Nightshift.
                     </p>
                 )}
             </aside>
@@ -291,7 +363,9 @@ export const RulesMapping = ({ onBack }: { onBack: () => void }) => {
                             onSuggest={(retry, opts) => run(async () => { if (token) updateInfo(await rulesApi.startSuggestions(token, current.id, retry, opts)); })}
                             onStop={() => run(async () => { if (token) updateInfo(await rulesApi.cancelSuggestions(token, current.id)); })}
                             onRename={name => run(async () => { if (token) updateInfo(await rulesApi.update(token, current.id, { name })); })}
-                            onShare={shared => run(async () => { if (token) updateInfo(await rulesApi.update(token, current.id, { visibility: shared ? 'shared' : 'private' })); })}
+                            me={me}
+                            findPeople={q => token ? rulesApi.people(token, q) : Promise.resolve([])}
+                            onSaveAccess={async body => { if (token) updateInfo(await rulesApi.setAccess(token, current.id, body)); }}
                             onDelete={deleteCurrent}
                             onExport={exportCurrent}
                             onAddFiles={() => { setImportError(null); setMode('add-files'); }}

@@ -31,7 +31,6 @@ WHITE = "FFFFFF"
 LINE = "8497B0"
 FONT = "Calibri"
 
-ORIGIN_LABEL = {"tag": "Tag", "ai": "AI, validated", "manual": "Manual"}
 LINE_PT = 15
 
 
@@ -71,9 +70,8 @@ MAPPING_COLUMNS = [
     ("technique_id", "Technique ID", 16),
     ("sub", "Sub-technique", 28),
     ("sub_id", "Sub-technique ID", 19),
-    ("origin", "Mapped by", 15),
 ]
-CENTERED = {"rule_id", "severity", "false_positives", "tactic_id", "technique_id", "sub_id", "origin"}
+CENTERED = {"rule_id", "severity", "false_positives", "tactic_id", "technique_id", "sub_id"}
 BOLD = {"name", "tactic"}
 
 
@@ -83,7 +81,6 @@ def _mapping_values(index: AttackIndex, m: Dict[str, Any]) -> Dict[str, str]:
         "technique": index.name(m.get("technique")) if m.get("technique") else "",
         "technique_id": m.get("technique") or "",
         "sub": index.name(m.get("sub")) if m.get("sub") else "", "sub_id": m.get("sub") or "",
-        "origin": ORIGIN_LABEL.get(m.get("origin"), ""),
     }
 
 

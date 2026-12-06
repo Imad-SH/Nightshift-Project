@@ -33,8 +33,8 @@ def tactic_ids_in(text: Any) -> List[str]:
     return list(seen)
 
 
-# Tactic names from older ATT&CK releases, and the abbreviations SIEM content uses (LogRhythm puts
-# "[InAcc\Pers\PrivEsc]" in rule names, Sentinel writes "CredentialAccess"), mapped to tactic IDs.
+# Tactic names from older ATT&CK releases, and the abbreviations SIEM exports write in their tactic
+# fields (Sentinel's "CredentialAccess", a "Tactic" column holding "PrivEsc"), mapped to tactic IDs.
 # ATT&CK v20 renamed Defense Evasion (TA0005) to Stealth and split off Defense Impairment (TA0112).
 TACTIC_ALIASES = {
     "TA0043": ["recon", "rec", "reconnaissance"],
@@ -57,9 +57,6 @@ TACTIC_ALIASES = {
 # Defense Evasion (TA0005) was split in ATT&CK v20: a rule tagged with it whose technique now sits in
 # Defense Impairment has its tactic tag satisfied, with no extra tactic-only row
 SPLIT_TACTICS = {"TA0005": {"TA0112"}}
-
-# One ATT&CK tag in a rule name: "[CredAcc]", "[InAcc\Pers\PrivEsc]", "[Rec/Disc/InAcc]"
-BRACKET_RE = re.compile(r"\[([A-Za-z0-9][A-Za-z0-9 \\/,|&+-]{0,60})\]")
 
 
 class AttackIndex:
@@ -147,16 +144,6 @@ class AttackIndex:
 
     def technique_by_name(self, name: Any) -> Optional[str]:
         return self._technique_names.get(norm(name))
-
-    def tactics_in_name(self, text: Any) -> List[str]:
-        """Tactics tagged in a rule name the LogRhythm way: '[InAcc\\Pers\\PrivEsc]'. Every part must resolve."""
-        found: List[str] = []
-        for group in BRACKET_RE.findall(str(text or "")):
-            parts = [p for p in re.split(r"[\\/,|&+]", group) if p.strip()]
-            ids = [self._tactic_keys.get(norm(p)) for p in parts]
-            if parts and all(ids):
-                found += [i for i in ids if i not in found]
-        return found
 
     def sort_key(self, mapping: Dict[str, Any]) -> Tuple[int, str, str]:
         return (self.tactic_order.get(mapping.get("tactic") or "", 99),

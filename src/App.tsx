@@ -7,6 +7,7 @@ import { UserManagement } from './components/UserManagement';
 import { LoginActivity } from './components/LoginActivity';
 import { LLMSettings } from './components/LLMSettings';
 import { SOCStatistics } from './components/SOCStatistics';
+import { RulesMapping } from './components/rulesMapping/RulesMapping';
 import { IntegrationSettings } from './components/IntegrationSettings';
 import { CTIConfiguration } from './components/CTIConfiguration';
 import { useSocAuth } from './contexts/AuthContext';
@@ -135,6 +136,13 @@ const DashboardContent = () => {
       {activeTab === 'STATISTICS' && (
         <div className="col-span-10 h-full min-h-0">
           <SOCStatistics subTab={subTab} onSubTabChange={setSubTab} />
+        </div>
+      )}
+
+      {/* Detection Coverage: SIEM rule exports mapped to MITRE ATT&CK, for every role */}
+      {activeTab === 'DETECTION COVERAGE' && (
+        <div className="col-span-10 h-full min-h-0">
+          <RulesMapping />
         </div>
       )}
 

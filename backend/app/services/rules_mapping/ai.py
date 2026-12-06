@@ -4,14 +4,15 @@ AI suggestions for rules the export left without ATT&CK techniques.
 An administrator chooses the model in LLM Settings, next to the agents (one per environment, cloud or
 local, like them); with none chosen, Agent-03's model does it. Extra instructions written there are added
 to the prompt. The model reads each rule's name, description and logic and proposes up to
-three mappings, with a confidence and a one-sentence reason. Every proposal is checked against the ATT&CK
+three mappings, with a confidence and a one-sentence reason, or, when it proposes none, one sentence
+saying why (kept on the rule as "ai_no_match"). Every proposal is checked against the ATT&CK
 version in use (unknown IDs are dropped, a technique always sits under one of its own tactics) and stored
 as "pending": it counts only once an analyst accepts it.
 """
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from .attack import AttackIndex, new_mapping, resolve
@@ -133,16 +134,26 @@ techniques the rule really detects, or none.
 confidence is 0-100: how sure you are that the rule detects this technique.
 reason is one short sentence citing what in the rule shows it.
 
+When you propose no mapping for a rule, give no_match instead: one short sentence, in plain words a
+security analyst understands, saying why. For example: the rule checks a configuration setting rather
+than attacker activity; the name, description and logic are too vague to tell what it detects; it only
+groups or counts other rules' alerts; it reports system health or errors, not an attack; everything it
+detects is already in already_mapped or rejected_by_analyst. Cite what in the rule shows it.
+
 Answer with JSON only, no prose:
-{{"rules": [{{"key": "<rule key>", "mappings": [{{"tactic": "TA0006", "technique": "T1110", "subtechnique": "T1110.001", "confidence": 85, "reason": "..."}}]}}]}}
+{{"rules": [{{"key": "<rule key>", "mappings": [{{"tactic": "TA0006", "technique": "T1110", "subtechnique": "T1110.001", "confidence": 85, "reason": "..."}}]}},
+           {{"key": "<another rule key>", "mappings": [], "no_match": "..."}}]}}
 Use null for subtechnique when there is none.
 {extra_block}
 Rules:
 {json.dumps(items, ensure_ascii=False, indent=1)}"""
 
 
-def parse_answer(text: str) -> Dict[str, List[Dict[str, Any]]]:
-    """The model's JSON, keyed by rule key; tolerant of <think> blocks and fences around it."""
+MAX_NO_MATCH = 300
+
+
+def _answer_items(text: str) -> List[Dict[str, Any]]:
+    """The per-rule items of the model's JSON; tolerant of <think> blocks and fences around it."""
     cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
     fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
     if fenced:
@@ -151,10 +162,22 @@ def parse_answer(text: str) -> Dict[str, List[Dict[str, Any]]]:
     if start == -1 or end == -1:
         raise ValueError("The model did not answer with JSON")
     data = json.loads(cleaned[start:end + 1])
-    out: Dict[str, List[Dict[str, Any]]] = {}
-    for item in data.get("rules") or []:
-        if isinstance(item, dict) and item.get("key"):
-            out[str(item["key"])] = [m for m in item.get("mappings") or [] if isinstance(m, dict)]
+    return [item for item in data.get("rules") or [] if isinstance(item, dict) and item.get("key")]
+
+
+def parse_answer(text: str) -> Dict[str, List[Dict[str, Any]]]:
+    """The model's proposals, keyed by rule key."""
+    return {str(item["key"]): [m for m in item.get("mappings") or [] if isinstance(m, dict)]
+            for item in _answer_items(text)}
+
+
+def parse_no_match(text: str) -> Dict[str, str]:
+    """Why the model proposed nothing for a rule, keyed by rule key (rules it gave a reason for)."""
+    out: Dict[str, str] = {}
+    for item in _answer_items(text):
+        reason = " ".join(str(item.get("no_match") or "").split())[:MAX_NO_MATCH]
+        if reason:
+            out[str(item["key"])] = reason
     return out
 
 
@@ -185,9 +208,21 @@ def to_mappings(index: AttackIndex, proposals: List[Dict[str, Any]]) -> List[Dic
     return result
 
 
-async def suggest(index: AttackIndex, rules: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """Pending mappings for one batch of rules, keyed by rule key (rules with no evidence get [])."""
+async def suggest_with_reasons(index: AttackIndex, rules: List[Dict[str, Any]]
+                               ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, str]]:
+    """
+    Pending mappings for one batch of rules, keyed by rule key (rules with no evidence get []), and,
+    for the rules the model proposed nothing for, its reason in one sentence.
+    """
     llm = _llm()
     response = await llm.ainvoke(build_prompt(index, rules))
-    answer = parse_answer(getattr(response, "content", "") or "")
-    return {rule["key"]: to_mappings(index, answer.get(rule["key"], [])) for rule in rules}
+    text = getattr(response, "content", "") or ""
+    answer = parse_answer(text)
+    keys = {rule["key"] for rule in rules}
+    return ({rule["key"]: to_mappings(index, answer.get(rule["key"], [])) for rule in rules},
+            {k: v for k, v in parse_no_match(text).items() if k in keys})
+
+
+async def suggest(index: AttackIndex, rules: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """Pending mappings for one batch of rules, keyed by rule key (rules with no evidence get [])."""
+    return (await suggest_with_reasons(index, rules))[0]

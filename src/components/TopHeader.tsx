@@ -7,6 +7,7 @@ import { Info, Webhook, Briefcase } from 'lucide-react';
 import { BRAND } from '../brand';
 import { soarInfo } from '../soar';
 import { TeamPresence, UserMenu } from './Presence';
+import { SectionHelp } from './SectionHelp';
 import type { AppTab } from '../types';
 
 export function cn(...inputs: (string | undefined | null | false)[]) {
@@ -109,6 +110,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ wazuhStatus, thehiveStatus
                     >
                         {activeTab}
                     </span>
+                    {/* What the section is for and how to use it (sections that have an explanation) */}
+                    {!subTab && <SectionHelp tab={activeTab} />}
                     {subTab && (
                         <>
                             <span className="text-cyan-500/40 font-black scale-y-125 px-1 opacity-50">&gt;</span>

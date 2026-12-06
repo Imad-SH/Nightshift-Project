@@ -2,9 +2,10 @@
 Rule sets in the database: who sees them, every change to their mappings, and the background job
 that asks the AI for suggestions.
 
-Private to the importer unless shared. A shared set is read-only for everyone else (open, export).
-Changes lock the row (SELECT ... FOR UPDATE) so the AI job and an analyst's review never overwrite
-each other.
+Private to the importer (the owner) unless shared: with chosen people and/or with everyone on the
+platform, each either able to view (open, export) or to edit (import files, review, map, ask the AI).
+Only the owner deletes a set or changes who has access. Changes lock the row (SELECT ... FOR UPDATE)
+so the AI job and an analyst's review never overwrite each other.
 """
 import asyncio
 import copy
@@ -18,18 +19,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import AsyncSessionLocal
-from app.models.rule_set import RuleSetModel
+from app.models.rule_set import RuleSetModel, RuleSetShareModel
 from app.services import mitre_service
 
 from . import ai
 from .attack import AttackIndex, new_mapping, resolve
-from .mapping import SCOPES, needs_mapping, new_suggestions, rules_from_files, suggestion_keys, summarize
+from .mapping import SCOPES, needs_mapping, rules_from_files, suggestion_keys, summarize, take_answer
 from .parsers import FIELD_SOURCES, ParsedFile
 
 logger = logging.getLogger(__name__)
 
 PRIVATE, SHARED = "private", "shared"
+VIEW, EDIT, OWNER = "view", "edit", "owner"
+ROLES = (VIEW, EDIT)
 MAX_RULES = 20000
+MAX_PEOPLE = 200
 
 _index_cache: Dict[str, Any] = {"of": None, "index": None}
 # Rule set id -> its running AI job
@@ -62,7 +66,38 @@ async def attack() -> Tuple[AttackIndex, List[Dict[str, Any]]]:
 
 
 def visible_to(username: str):
-    return or_(RuleSetModel.owner == username, RuleSetModel.visibility == SHARED)
+    """The sets a user may open: their own, those shared with everyone, and those shared with them."""
+    shared_with_them = select(RuleSetShareModel.set_id).where(RuleSetShareModel.username == username)
+    return or_(RuleSetModel.owner == username, RuleSetModel.visibility == SHARED, RuleSetModel.id.in_(shared_with_them))
+
+
+def effective_role(owner: str, visibility: str, share_role: Optional[str], people: Dict[str, str], username: str) -> Optional[str]:
+    """
+    What a user may do with a rule set: "owner", "edit", "view", or None when they cannot open it.
+    Being shared with personally and with everyone add up: the stronger of the two counts.
+    """
+    if username == owner:
+        return OWNER
+    roles = set()
+    if username in people:
+        roles.add(people[username] if people[username] in ROLES else VIEW)
+    if visibility == SHARED:
+        roles.add(share_role if share_role in ROLES else VIEW)
+    return EDIT if EDIT in roles else VIEW if roles else None
+
+
+def role_of(row: RuleSetModel, username: str) -> Optional[str]:
+    return effective_role(row.owner, row.visibility, row.share_role,
+                          {s.username: s.role for s in row.shares or []}, username)
+
+
+def access_view(row: RuleSetModel) -> Dict[str, Any]:
+    """Who has access, for the share dialog: everyone (and what they may do), then each person."""
+    return {
+        "everyone": (row.share_role if row.share_role in ROLES else VIEW) if row.visibility == SHARED else None,
+        "people": [{"username": s.username, "name": s.name or s.username, "role": s.role if s.role in ROLES else VIEW}
+                   for s in row.shares or []],
+    }
 
 
 def _job_view(set_id: str, job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -75,9 +110,12 @@ def _job_view(set_id: str, job: Optional[Dict[str, Any]]) -> Optional[Dict[str, 
 
 
 def serialize(row: RuleSetModel, username: str, with_rules: bool = False) -> Dict[str, Any]:
+    role = role_of(row, username)
     data = {
         "id": row.id, "name": row.name, "owner": row.owner, "owner_name": row.owner_name or row.owner,
         "visibility": row.visibility, "mine": row.owner == username,
+        # What this user may do ("owner", "edit" or "view"), and who has access
+        "role": role, "can_edit": role in (OWNER, EDIT), "access": access_view(row),
         # Sets imported before files recorded their fields get the format's defaults
         "sources": [{**s, "fields": s.get("fields") or FIELD_SOURCES.get(s.get("format", ""), {})} for s in row.sources or []],
         "summary": row.summary or {}, "ai_job": _job_view(row.id, row.ai_job),
@@ -96,15 +134,20 @@ async def list_sets(db: AsyncSession, username: str) -> List[Dict[str, Any]]:
     return [serialize(r, username) for r in rows]
 
 
-async def get_set(db: AsyncSession, set_id: str, username: str, lock: bool = False, owner_only: bool = False) -> RuleSetModel:
+async def get_set(db: AsyncSession, set_id: str, username: str, lock: bool = False, owner_only: bool = False,
+                  need: str = VIEW) -> RuleSetModel:
+    """The rule set, if this user may do what is needed with it: "view", "edit" or "owner"."""
     query = select(RuleSetModel).where(RuleSetModel.id == set_id)
     if lock:
         query = query.with_for_update()
     row = (await db.execute(query)).scalar_one_or_none()
-    if row is None or (row.owner != username and row.visibility != SHARED):
+    role = role_of(row, username) if row is not None else None
+    if role is None:
         raise NotFound()
-    if owner_only and row.owner != username:
-        raise Forbidden()
+    if (owner_only or need == OWNER) and role != OWNER:
+        raise Forbidden(f"Only {row.owner_name or row.owner}, who owns this rule set, can do this")
+    if need == EDIT and role not in (OWNER, EDIT):
+        raise Forbidden(f"You can view this rule set but not change it. Ask {row.owner_name or row.owner} for edit access.")
     return row
 
 
@@ -136,8 +179,8 @@ async def create(db: AsyncSession, user: Dict[str, Any], name: str, files: List[
     if len(rules) > MAX_RULES:
         raise ValueError(f"More than {MAX_RULES} rules: split the export into smaller files")
     username = user.get("preferred_username")
-    row = RuleSetModel(id=str(uuid.uuid4()), name=name[:200], owner=username,
-                       owner_name=user.get("name") or username, visibility=PRIVATE, sources=_sources(files))
+    row = RuleSetModel(id=str(uuid.uuid4()), name=name[:200], owner=username, owner_name=user.get("name") or username,
+                       visibility=PRIVATE, share_role=VIEW, shares=[], sources=_sources(files))
     await _save_rules(row, rules)
     db.add(row)
     await db.commit()
@@ -146,7 +189,7 @@ async def create(db: AsyncSession, user: Dict[str, Any], name: str, files: List[
 
 
 async def add_files(db: AsyncSession, set_id: str, username: str, files: List[ParsedFile]) -> Dict[str, Any]:
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    row = await get_set(db, set_id, username, lock=True, need=EDIT)
     index, _ = await attack()
     existing = copy.deepcopy(row.rules or [])
     last = max([int(r["key"][1:]) for r in existing if str(r.get("key", "")).startswith("r")] or [0])
@@ -163,11 +206,49 @@ async def add_files(db: AsyncSession, set_id: str, username: str, files: List[Pa
 
 
 async def update_meta(db: AsyncSession, set_id: str, username: str, name: Optional[str], visibility: Optional[str]) -> Dict[str, Any]:
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    """Rename (anyone who may edit), or share with everyone / make private (the owner only)."""
+    row = await get_set(db, set_id, username, lock=True, need=OWNER if visibility is not None else EDIT)
     if name is not None and name.strip():
         row.name = name.strip()[:200]
     if visibility in (PRIVATE, SHARED):
         row.visibility = visibility
+    await _commit(db, row)
+    return serialize(row, username)
+
+
+async def set_access(db: AsyncSession, set_id: str, username: str, everyone: Optional[str],
+                     people: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Who has access, as the owner sets it: everyone on the platform (None, "view" or "edit"), and each
+    person with their role. People left out lose their access; the owner always keeps theirs.
+    """
+    row = await get_set(db, set_id, username, lock=True, need=OWNER)
+    if everyone not in (None, *ROLES):
+        raise ValueError("Everyone's access must be view or edit")
+    wanted: Dict[str, Tuple[str, str]] = {}
+    for person in people:
+        account = str(person.get("username") or "").strip()
+        if not account or account == row.owner:
+            continue
+        role = person.get("role") or VIEW
+        if role not in ROLES:
+            raise ValueError("Each person's access must be view or edit")
+        wanted[account] = (role, str(person.get("name") or account).strip()[:200])
+    if len(wanted) > MAX_PEOPLE:
+        raise ValueError(f"A rule set can be shared with at most {MAX_PEOPLE} people; share it with everyone instead")
+    # Changed in place, so a person who stays keeps their record (and when it was shared)
+    for share in list(row.shares):
+        if share.username not in wanted:
+            row.shares.remove(share)
+        else:
+            share.role = wanted[share.username][0]
+    known = {s.username for s in row.shares}
+    for account, (role, display) in wanted.items():
+        if account not in known:
+            row.shares.append(RuleSetShareModel(set_id=row.id, username=account, name=display, role=role, shared_by=username))
+    row.visibility = SHARED if everyone else PRIVATE
+    if everyone:
+        row.share_role = everyone
     await _commit(db, row)
     return serialize(row, username)
 
@@ -193,7 +274,7 @@ def _find(rules: List[Dict[str, Any]], key: str) -> Dict[str, Any]:
 async def review(db: AsyncSession, set_id: str, username: str, decisions: List[Dict[str, str]],
                  bulk: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Accept or reject AI suggestions, one by one or all pending ones above a confidence."""
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    row = await get_set(db, set_id, username, lock=True, need=EDIT)
     rules = copy.deepcopy(row.rules or [])
     wanted = {(d.get("rule"), d.get("mapping")): d.get("action") for d in decisions}
     min_conf = (bulk or {}).get("min_confidence")
@@ -223,7 +304,7 @@ async def review(db: AsyncSession, set_id: str, username: str, decisions: List[D
 async def add_mapping(db: AsyncSession, set_id: str, username: str, key: str, tactic: Optional[str],
                       code: Optional[str], replaces: Optional[str] = None) -> Dict[str, Any]:
     """A mapping the analyst chose; it may replace a suggestion (marked rejected)."""
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    row = await get_set(db, set_id, username, lock=True, need=EDIT)
     index, _ = await attack()
     rules = copy.deepcopy(row.rules or [])
     rule = _find(rules, key)
@@ -251,7 +332,7 @@ async def add_mapping(db: AsyncSession, set_id: str, username: str, key: str, ta
 
 async def remove_mapping(db: AsyncSession, set_id: str, username: str, key: str, mapping_id: str) -> Dict[str, Any]:
     """A manual mapping is deleted; a tag or suggestion is kept as rejected, so the record shows it."""
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    row = await get_set(db, set_id, username, lock=True, need=EDIT)
     rules = copy.deepcopy(row.rules or [])
     rule = _find(rules, key)
     kept = []
@@ -275,7 +356,7 @@ async def start_suggestions(db: AsyncSession, set_id: str, username: str, retry:
     Ask the AI about the set's rules in the background: those not mapped yet (by default), all of them,
     or the ones an analyst picked. Suggestions wait for review; the AI never brings back one already there.
     """
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    row = await get_set(db, set_id, username, lock=True, need=EDIT)
     if set_id in _jobs:
         raise Conflict("AI suggestions are already running for this rule set")
     if scope not in SCOPES:
@@ -301,7 +382,7 @@ async def start_suggestions(db: AsyncSession, set_id: str, username: str, retry:
 
 
 async def cancel_suggestions(db: AsyncSession, set_id: str, username: str) -> Dict[str, Any]:
-    row = await get_set(db, set_id, username, lock=True, owner_only=True)
+    row = await get_set(db, set_id, username, lock=True, need=EDIT)
     task = _jobs.pop(set_id, None)
     if task:
         task.cancel()
@@ -312,27 +393,38 @@ async def cancel_suggestions(db: AsyncSession, set_id: str, username: str) -> Di
     return serialize(row, username)
 
 
+MAX_NO_MATCH_KEYS = 1000
+
+
 async def _apply(set_id: str, results: Dict[str, List[Dict[str, Any]]], processed: int, failed: int,
-                 only_unmapped: bool = True) -> None:
+                 only_unmapped: bool = True, reasons: Optional[Dict[str, str]] = None) -> None:
+    """
+    Store one batch's answer: new suggestions on their rules, and for each rule that got nothing new,
+    the AI's reason ("ai_no_match"); the run records which rules those were ("no_match_keys").
+    """
+    reasons = reasons or {}
     async with AsyncSessionLocal() as db:
         row = (await db.execute(select(RuleSetModel).where(RuleSetModel.id == set_id).with_for_update())).scalar_one_or_none()
         if row is None:
             return
         rules = copy.deepcopy(row.rules or [])
         suggested = repeated = 0
+        no_match: List[str] = []
         for rule in rules:
             if rule.get("key") not in results:
                 continue
             rule["ai_done"] = True
             # A rule mapped by hand while the AI worked on it is left alone, unless it was asked about on purpose
             if not only_unmapped or needs_mapping(rule):
-                fresh = new_suggestions(rule, results[rule["key"]])
-                rule["mappings"] = rule.get("mappings", []) + fresh
+                fresh = take_answer(rule, results[rule["key"]], reasons.get(rule["key"]))
                 suggested += len(fresh)
                 repeated += len(results[rule["key"]]) - len(fresh)
+                if not fresh:
+                    no_match.append(rule["key"])
         job = dict(row.ai_job or {})
         job.update(done=job.get("done", 0) + processed, failed=job.get("failed", 0) + failed,
                    suggested=job.get("suggested", 0) + suggested, repeated=job.get("repeated", 0) + repeated,
+                   no_match_keys=(list(job.get("no_match_keys") or []) + no_match)[:MAX_NO_MATCH_KEYS],
                    updated_at=_now())
         row.ai_job = job
         flag_modified(row, "ai_job")
@@ -367,8 +459,8 @@ async def _run(set_id: str, keys: List[str], only_unmapped: bool = True) -> None
                 return
             for attempt in (1, 2):
                 try:
-                    results = await ai.suggest(index, rules)
-                    await _apply(set_id, results, len(batch_keys), 0, only_unmapped)
+                    results, reasons = await ai.suggest_with_reasons(index, rules)
+                    await _apply(set_id, results, len(batch_keys), 0, only_unmapped, reasons)
                     return
                 except asyncio.CancelledError:
                     raise

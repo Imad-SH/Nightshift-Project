@@ -27,9 +27,8 @@ def rules_from_files(index: AttackIndex, files: List[ParsedFile], start: int = 0
             for tactic_ref, name in parsed.technique_names:
                 code = index.technique_by_name(name)
                 pairs.append((tactic_ref, code) if code else (tactic_ref, None))
-            from_name = index.tactics_in_name(parsed.name)
-            tactics = list(parsed.tactic_refs) + from_name
-            mappings, unknown, replaced = mappings_from_tags(index, pairs, tactics, parsed.technique_ids)
+            # ATT&CK comes only from the fields the reader took it from: never from the rule's name
+            mappings, unknown, replaced = mappings_from_tags(index, pairs, list(parsed.tactic_refs), parsed.technique_ids)
             name = parsed.name or parsed.rule_id or "Untitled rule"
             # Wazuh rules have only a description, which is also their name: keep it once
             same = bool(parsed.description.strip()) and parsed.description.strip() == name.strip()
@@ -37,8 +36,6 @@ def rules_from_files(index: AttackIndex, files: List[ParsedFile], start: int = 0
             extra: Dict[str, Any] = {}
             if same:
                 extra["description_is_name"] = True
-            if from_name:   # tactics named in brackets, LogRhythm style: "[CredAcc]"
-                extra["tactics_from_name"] = from_name
             rules.append({
                 **extra,
                 "key": f"r{n}",
@@ -106,6 +103,20 @@ def new_suggestions(rule: Dict[str, Any], proposed: List[Dict[str, Any]]) -> Lis
     """
     known = {_triple(m) for m in rule.get("mappings", [])}
     return [m for m in proposed if _triple(m) not in known]
+
+
+def take_answer(rule: Dict[str, Any], proposed: List[Dict[str, Any]], reason: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Add the AI's new suggestions to a rule and return them. When nothing is new, the AI's reason why is
+    kept on the rule ("ai_no_match"); it stands for this answer only, so a later answer replaces or clears it.
+    """
+    fresh = new_suggestions(rule, proposed)
+    rule["mappings"] = rule.get("mappings", []) + fresh
+    if fresh or not reason:
+        rule.pop("ai_no_match", None)
+    else:
+        rule["ai_no_match"] = reason
+    return fresh
 
 
 def rule_state(rule: Dict[str, Any]) -> str:

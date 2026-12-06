@@ -16,7 +16,7 @@ api_router.include_router(integrations.router, dependencies=[Depends(get_current
 # Original /v1/flowintel and /v1/thehive endpoints, now served by the connector framework
 api_router.include_router(integrations.legacy_router, dependencies=[Depends(get_current_user)])
 api_router.include_router(mitre.router, prefix="/mitre", tags=["mitre"], dependencies=[Depends(get_current_user)])
-# Statistics > Rules mapping: SIEM rule exports mapped to ATT&CK
+# Detection Coverage (rules mapping): SIEM rule exports mapped to ATT&CK
 api_router.include_router(rules_mapping.router, dependencies=[Depends(get_current_user)])
 
 # Admin/RBAC Endpoints

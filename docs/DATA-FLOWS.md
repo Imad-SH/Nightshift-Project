@@ -8,7 +8,7 @@ for security and privacy reviews.
 | Destination | What is sent | When | How to avoid it |
 |---|---|---|---|
 | **LLM provider** | Full alert content (see below) | When an alert is AI-scanned | Use a local LLM |
-| **LLM provider** | Detection rules without ATT&CK tags: name, description, use case, detection logic | Only when an analyst chooses **Suggest with AI** under Statistics › Rules mapping | Use a local LLM, or map tagged rules only |
+| **LLM provider** | Detection rules without ATT&CK tags: name, description, use case, detection logic | Only when an analyst chooses **Suggest with AI** under Detection Coverage | Use a local LLM, or map tagged rules only |
 | **Threat-intelligence services** | Public indicators only (public IPs, domains, URLs, hashes, emails, CVE IDs) | When an alert is AI-scanned | Do not configure those services |
 | **Your SOAR** | Case title, description with the AI analysis, indicators | On escalation | Choose "none" |
 | **Your Wazuh API** | Your Wazuh API credentials | Health check every 15 s | Leave the API settings empty |

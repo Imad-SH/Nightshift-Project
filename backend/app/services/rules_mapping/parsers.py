@@ -177,6 +177,42 @@ def _local(tag: str) -> str:
     return norm(tag.split("}")[-1])
 
 
+def _attack_key(key: str) -> bool:
+    """A field whose name says it holds ATT&CK tags ("mitre", "techniques", "attack.tactic", "tags")."""
+    k = norm(str(key).split("}")[-1])
+    return k in ("tag", "tags", "ttp", "ttps") or any(w in k for w in ("mitre", "attack", "attck", "technique", "tactic", "threat"))
+
+
+def _attack_xml(el) -> str:
+    """The text of a rule element's ATT&CK fields only: never its name, description or logic."""
+    parts = [v for k, v in el.attrib.items() if _attack_key(k)]
+    for child in el.iter():
+        if child is el:
+            continue
+        if _attack_key(child.tag):
+            parts.append(" ".join(child.itertext()))
+        parts += [v for k, v in child.attrib.items() if _attack_key(k)]
+    return " ".join(parts)
+
+
+def _attack_json(obj: Any) -> str:
+    """The values under a rule's ATT&CK keys only, at any depth."""
+    parts: List[str] = []
+
+    def walk(value: Any, inside: bool) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, inside or _attack_key(k))
+        elif isinstance(value, list):
+            for v in value:
+                walk(v, inside)
+        elif inside and value is not None:
+            parts.append(str(value))
+
+    walk(obj, False)
+    return " ".join(parts)
+
+
 def _xml_field(el, keys) -> str:
     for key in keys:
         for attr, value in el.attrib.items():
@@ -199,10 +235,10 @@ def _generic_xml(root) -> List[ParsedRule]:
         name = _xml_field(el, NAME_KEYS)
         if not name:
             continue
-        whole = " ".join(el.itertext())
+        tags = _attack_xml(el)
         rules.append(ParsedRule(rule_id=_xml_field(el, ID_KEYS), name=name,
                                 description=_clip(_xml_field(el, DESC_KEYS)), logic=_clip(_xml_field(el, LOGIC_KEYS)),
-                                technique_ids=technique_ids_in(whole), tactic_refs=tactic_ids_in(whole)))
+                                technique_ids=technique_ids_in(tags), tactic_refs=tactic_ids_in(tags)))
     return rules
 
 
@@ -298,10 +334,10 @@ def _generic_json(objs: Iterable[Any]) -> List[ParsedRule]:
         name = _first(obj, NAME_KEYS)
         if not name:
             continue
-        whole = json.dumps(obj, ensure_ascii=False)
+        tags = _attack_json(obj)
         rules.append(ParsedRule(rule_id=_first(obj, ID_KEYS), name=name, description=_clip(_first(obj, DESC_KEYS)),
                                 logic=_clip(_first(obj, LOGIC_KEYS)), severity=_first(obj, ("severity", "level", "priority")),
-                                technique_ids=technique_ids_in(whole), tactic_refs=tactic_ids_in(whole)))
+                                technique_ids=technique_ids_in(tags), tactic_refs=tactic_ids_in(tags)))
     return rules
 
 
@@ -520,13 +556,13 @@ def parse_table(name: str, rows: List[List[Any]], fmt: str) -> Optional[ParsedFi
 
     mapping_cols = {"tactic", "tactic_id", "technique", "technique_id", "sub", "sub_id"} & set(columns)
     header = rows[header_at]
+    attack_cols = [i for i, h in enumerate(header) if h.strip() and _attack_key(h) and i not in columns.values()]
     fields = {key: f"the “{header[i].strip()}” column" for key, i in columns.items() if key not in mapping_cols}
-    attack_headers = [f"“{header[i].strip()}”" for i in sorted(columns[key] for key in mapping_cols)]
+    attack_headers = [f"“{header[i].strip()}”" for i in sorted(columns[key] for key in mapping_cols)] or \
+        [f"“{header[i].strip()}”" for i in attack_cols]
     if attack_headers:
         fields["attack"] = (f"the {attack_headers[0]} column" if len(attack_headers) == 1 else
                             f"the {', '.join(attack_headers[:-1])} and {attack_headers[-1]} columns")
-    else:
-        fields["attack"] = "the ATT&CK IDs written in the row"
     rules: List[ParsedRule] = []
     for row in rows[header_at + 1:]:
         if not any(c.strip() for c in row):
@@ -541,8 +577,9 @@ def parse_table(name: str, rows: List[List[Any]], fmt: str) -> Optional[ParsedFi
                                     false_positives=cell(row, "false_positives"), severity=cell(row, "severity")))
         rule = rules[-1]
         if not mapping_cols:
-            whole = " ".join(row)
-            rule.technique_ids += [t for t in technique_ids_in(whole) if t not in rule.technique_ids]
+            # No recognised ATT&CK column: IDs count only in columns named like one ("MITRE mapping")
+            tags = " ".join(row[i] for i in attack_cols if i < len(row))
+            rule.technique_ids += [t for t in technique_ids_in(tags) if t not in rule.technique_ids]
             continue
         tactic_ref = cell(row, "tactic_id") or cell(row, "tactic") or None
         codes = technique_ids_in(cell(row, "sub_id") + " " + cell(row, "sub")) or \

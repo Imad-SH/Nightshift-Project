@@ -12,7 +12,7 @@ from app.services import mitre_service as ms
 from app.services.rules_mapping import ai
 from app.services.rules_mapping.attack import AttackIndex, mappings_from_tags
 from app.services.rules_mapping.excel import COVERED, build_workbook
-from app.services.rules_mapping.mapping import new_suggestions, rules_from_files, suggestion_keys, summarize
+from app.services.rules_mapping.mapping import new_suggestions, rules_from_files, suggestion_keys, summarize, take_answer
 from app.services.rules_mapping.parsers import FIELD_SOURCES, ParseError, parse_upload
 
 TACTICS = [
@@ -77,8 +77,7 @@ def test_tactic_names_ids_old_names_and_abbreviations(index):
     assert index.tactic_id("attack.credential_access") == "TA0006"   # Sigma
     assert index.tactic_id("Defense Evasion") == "TA0005"            # renamed Stealth in ATT&CK v20
     assert index.tactic_id("TA9999") is None
-    assert index.tactics_in_name("ABB - [InAcc\\Pers\\PrivEsc] External Attack then Account Creation") == ["TA0001", "TA0003", "TA0004"]
-    assert index.tactics_in_name("Rule [not a tactic] here") == []
+    assert index.tactic_id("PrivEsc") == "TA0004"                    # an abbreviation in a Tactic field
 
 
 def test_loose_tags_pair_techniques_with_their_tactics(index):
@@ -258,9 +257,8 @@ def test_files_record_where_each_field_was_read_from(index):
     assert f.fields["logic"] == "the “Detection Logic” column"
     assert f.fields["attack"] == "the “Tactic”, “Tactic ID”, “Technique” and “Technique ID” columns"
     assert "use_case" not in f.fields   # no such column in this file
-    # The tactic in brackets in the name is recorded as such
     mapped = rules_from_files(index, [f])
-    assert mapped[0]["tactics_from_name"] == ["TA0004"]
+    assert "tactics_from_name" not in mapped[0]
     # Other formats: where their reader takes each field from
     [w] = parse("local_rules.xml", WAZUH)
     assert w.fields == {} and FIELD_SOURCES["Wazuh XML"]["description"] == "the <description> element"
@@ -333,6 +331,31 @@ def test_ai_answers_are_checked_against_attack(index):
 def test_ai_prompt_lists_the_tactics_in_use(index):
     prompt = ai.build_prompt(index, [{"key": "r1", "name": "x", "mappings": []}])
     assert "TA0112 Defense Impairment" in prompt and '"key": "r1"' in prompt
+    assert '"no_match"' in prompt   # the model is asked why when it proposes nothing
+
+
+def test_the_ai_says_why_it_proposes_nothing(index):
+    answer = """{"rules": [
+      {"key": "r1", "mappings": [], "no_match": "  The rule checks a password policy setting,\\n not attacker activity.  "},
+      {"key": "r2", "mappings": [{"tactic": "TA0006", "technique": "T1110", "subtechnique": null, "confidence": 80, "reason": "Failed logons."}]},
+      {"key": "r3", "mappings": [], "no_match": ""}
+    ]}"""
+    reasons = ai.parse_no_match(answer)
+    assert reasons == {"r1": "The rule checks a password policy setting, not attacker activity."}
+    assert ai.parse_answer(answer)["r1"] == []   # proposals still read the same way
+
+    # Nothing new: the reason is kept on the rule
+    rule = {"key": "r1", "mappings": []}
+    assert take_answer(rule, [], reasons["r1"]) == []
+    assert rule["ai_no_match"] == reasons["r1"]
+    # Asked again, the AI only repeats a rejected mapping and gives no reason: the old reason goes
+    rejected = {"tactic": "TA0006", "technique": "T1110", "sub": None, "origin": "ai", "status": "rejected"}
+    rule["mappings"] = [rejected]
+    assert take_answer(rule, [dict(rejected, status="pending")]) == [] and "ai_no_match" not in rule
+    # A later answer with a suggestion clears the reason
+    rule = {"key": "r2", "mappings": [], "ai_no_match": "Too vague."}
+    fresh = ai.to_mappings(index, ai.parse_answer(answer)["r2"])
+    assert take_answer(rule, fresh, "ignored") == fresh and "ai_no_match" not in rule
 
 
 # ---- Excel export ---------------------------------------------------------------------------------------
@@ -362,7 +385,8 @@ def test_workbook_layout(index, matrix):
     assert ws["A1"].value == "LogRhythm AI Engine – Detection Rules & MITRE ATT&CK Mapping"
     headers = [c.value for c in ws[3]]
     assert headers[:4] == ["Rule ID", "Rule Name", "Rule Description", "Detection Logic"]
-    assert headers[-7:] == ["Tactic", "Tactic ID", "Technique", "Technique ID", "Sub-technique", "Sub-technique ID", "Mapped by"]
+    assert headers[-6:] == ["Tactic", "Tactic ID", "Technique", "Technique ID", "Sub-technique", "Sub-technique ID"]
+    assert "Mapped by" not in headers  # the sheet has no provenance column
     assert "Use Case" not in headers  # empty for every rule
     assert "A4:A5" in {str(r) for r in ws.merged_cells.ranges}  # the rule spans its two mappings
     tactic_col = headers.index("Tactic") + 1
@@ -388,6 +412,23 @@ def test_workbook_layout(index, matrix):
     assert create.fill.start_color.rgb.endswith(COVERED) and "1000000006" in create.comment.text
     assert cells["T1046: Network Service Discovery"].comment is None  # pending suggestion
     assert cells["T1136.001: Local Account"].fill.fill_type is None
+
+
+def test_attack_comes_only_from_the_attack_fields_never_from_the_rule_name(index):
+    # A tactic abbreviation or a technique ID in a rule's name or description is not a tag
+    csv_text = "Rule ID;Rule Name;Rule Description\n1;[CredAcc] Password guessing T1110;Looks like T1110.001\n"
+    [f] = parse("names.csv", csv_text)
+    assert rules_from_files(index, [f])[0]["mappings"] == []
+    # A column named like an ATT&CK field is read, even when its header is not a known one
+    [g] = parse("mitre.csv", "Rule ID;Rule Name;MITRE mapping\n1;[C2] Outbound IRC;T1071\n")
+    assert rows(rules_from_files(index, [g])[0]["mappings"]) == [("TA0011", "T1071", None)]
+    assert g.fields["attack"] == "the “MITRE mapping” column"
+    # Generic JSON and XML: only keys and elements named like ATT&CK fields
+    [j] = parse("rules.json", json.dumps([{"name": "Brute force T1110", "description": "T1059", "mitre": {"technique": "T1071"}}]))
+    assert j.rules[0].technique_ids == ["T1071"]
+    xml = "<export><rule><name>Scan T1046</name><desc>T1059</desc><mitre_technique>T1595</mitre_technique></rule></export>"
+    [x] = parse("rules.xml", xml)
+    assert x.rules[0].technique_ids == ["T1595"]
 
 
 def test_which_rules_an_ai_run_asks_about():
@@ -431,9 +472,9 @@ def test_a_tactic_tag_gives_way_to_an_accepted_technique_in_the_export(index, ma
     ]}
     ws = load_workbook(io.BytesIO(build_workbook("Set", index, matrix, [rule])))["Detection rules"]
     headers = [c.value for c in ws[3]]
-    tactic, technique, by = headers.index("Tactic"), headers.index("Technique ID"), headers.index("Mapped by")
-    rows = [(r[tactic], r[technique], r[by]) for r in ws.iter_rows(min_row=4, values_only=True)]
-    assert rows == [("Discovery", None, "Tag"), ("Command and Control", "T1071", "AI, validated")]
+    tactic, technique = headers.index("Tactic"), headers.index("Technique ID")
+    rows = [(r[tactic], r[technique]) for r in ws.iter_rows(min_row=4, values_only=True)]
+    assert rows == [("Discovery", None), ("Command and Control", "T1071")]
 
 
 # ---- the model rules mapping uses -------------------------------------------------------------------
@@ -470,3 +511,22 @@ def test_provider_errors_in_plain_words():
     # Nebius answers 403 for a model the account may not use: that is not a key problem
     assert "no access" in ai.explain_error(Exception("Error code: 403 - You do not have access to model `q/m`."), "q/m", "h")
     assert "could not be reached" in ai.explain_error(Exception("Connection error."), "x/y", "api.example")
+
+
+# ---- Sharing -------------------------------------------------------------------------------------------
+
+def test_who_may_open_and_change_a_rule_set():
+    from app.services.rules_mapping.store import EDIT, OWNER, VIEW, effective_role
+    people = {"sara": "view", "omar": "edit"}
+    # Private: the owner and the people it is shared with, each with their own access
+    assert effective_role("imad", "private", "view", people, "imad") == OWNER
+    assert effective_role("imad", "private", "view", people, "sara") == VIEW
+    assert effective_role("imad", "private", "view", people, "omar") == EDIT
+    assert effective_role("imad", "private", "view", people, "lina") is None
+    # Shared with everyone: anyone signed in, with everyone's access unless theirs is stronger
+    assert effective_role("imad", "shared", "view", people, "lina") == VIEW
+    assert effective_role("imad", "shared", "view", people, "omar") == EDIT
+    assert effective_role("imad", "shared", "edit", people, "sara") == EDIT
+    # An unknown role never gives more than viewing
+    assert effective_role("imad", "private", "view", {"x": "admin"}, "x") == VIEW
+    assert effective_role("imad", "shared", None, {}, "lina") == VIEW

@@ -159,6 +159,38 @@ class KeycloakService:
         response.raise_for_status()
         return response.json()
 
+    async def search_users(self, query: str = "", limit: int = 20) -> List[Dict[str, Any]]:
+        """
+        Enabled people whose name, username or email contains the query (all of them, up to the limit,
+        when it is empty), as {"username", "name"} only: what sharing needs to show a colleague.
+        Service accounts are left out.
+        """
+        url = f"{self.server_url}/admin/realms/{self.realm}/users"
+        params = {"max": max(1, min(limit, 100)), "briefRepresentation": "true"}
+        if query.strip():
+            params["search"] = query.strip()
+        response = await self._make_request("GET", url, params=params)
+        response.raise_for_status()
+        people = []
+        for u in response.json():
+            username = u.get("username") or ""
+            if not username or not u.get("enabled", True) or username.startswith("service-account-"):
+                continue
+            name = " ".join(p for p in (u.get("firstName"), u.get("lastName")) if p).strip()
+            people.append({"username": username, "name": name or username})
+        return people
+
+    async def find_user(self, username: str) -> Optional[Dict[str, Any]]:
+        """One enabled person by exact username, as {"username", "name"}, or None."""
+        url = f"{self.server_url}/admin/realms/{self.realm}/users"
+        response = await self._make_request("GET", url, params={"username": username, "exact": "true", "briefRepresentation": "true"})
+        response.raise_for_status()
+        for u in response.json():
+            if (u.get("username") or "").lower() == username.lower() and u.get("enabled", True):
+                name = " ".join(p for p in (u.get("firstName"), u.get("lastName")) if p).strip()
+                return {"username": u["username"], "name": name or u["username"]}
+        return None
+
     async def get_user(self, user_id: str) -> Dict[str, Any]:
         """
         Retrieves a single user's details including attributes.
