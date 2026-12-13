@@ -311,7 +311,8 @@ async def refresh_status(connector: Connector) -> None:
     config = config_for(connector)
     if connector.id == "wazuh":
         if config.get("wazuh_url") and config.get("wazuh_user") and config.get("wazuh_password"):
-            result = await connector.test(config)
+            check = getattr(connector, "health_check", None) or connector.test
+            result = await check(config)
             _set_status(connector.kind, connector.id, "connected" if result.ok else "error", result.message)
         else:
             _set_status(connector.kind, connector.id, *_siem_state(connector))

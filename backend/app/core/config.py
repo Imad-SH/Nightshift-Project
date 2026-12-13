@@ -99,6 +99,16 @@ class Settings(BaseSettings):
     local_agent1_model: Optional[str] = None
     local_agent3_model: Optional[str] = None
 
+    # Agent 2's SIEM investigation (app/services/siem_investigation): its model (empty = Agent-01's),
+    # when it runs (every_scan | on_demand | off) and its budget per alert
+    agent2_model: Optional[str] = None
+    local_agent2_model: Optional[str] = None
+    agent2_prompt: Optional[str] = None
+    siem_investigation_mode: str = "every_scan"
+    siem_investigation_lookback_days: int = 30
+    siem_investigation_max_searches: int = 16
+    siem_investigation_time_budget: int = 90
+
     # Detection Coverage (rules mapping): the model that suggests ATT&CK techniques for untagged rules, set in LLM
     # Settings next to the agents (one per environment, like them). Empty means Agent-03's model.
     rules_mapping_model: Optional[str] = None

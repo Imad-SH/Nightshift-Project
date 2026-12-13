@@ -276,11 +276,12 @@ async def handle_stop_scan(sid, data):
         'log': f'🛑 Scan stopped by {stopped_by}.'
     })
 
-async def trigger_ai_scan(alert_id: str, alert_data: dict, started_by: dict | None = None):
+async def trigger_ai_scan(alert_id: str, alert_data: dict, started_by: dict | None = None, siem: bool = False):
     """
     Unified entry point for triggering an AI scan.
     Can be called from Socket.IO events or from the Webhook.
     started_by is the analyst's session ({username, name}); None for an automatic scan.
+    siem: run Agent 2's SIEM investigation even when LLM Settings set it to on demand.
     """
     if alert_id in active_scans:
         print(f"🛑 [Socket] Scan already in progress for {alert_id}. Cancelling to initiate Re-scan.")
@@ -293,6 +294,8 @@ async def trigger_ai_scan(alert_id: str, alert_data: dict, started_by: dict | No
 
     # Create background task
     run = _scan_run(started_by)
+    if siem:
+        run['siem'] = True
     task = asyncio.create_task(run_scan_pipeline(alert_id, alert_data, run))
     active_scans[alert_id] = task
     scan_runs[alert_id] = run
@@ -339,7 +342,9 @@ async def handle_initiate_scan(sid, data):
     running = scan_runs.get(alert_id) if alert_id in active_scans else None
     if running and running.get('by') != session.get('username') and not data.get('force'):
         return {'status': 'busy', 'run': running}
-    await trigger_ai_scan(alert_id, data.get('alert_data'), started_by=session)
+    # The SIEM flag only when asked for ("Investigate in the SIEM"), so other callers are unchanged
+    extra = {'siem': True} if data.get('siem') else {}
+    await trigger_ai_scan(alert_id, data.get('alert_data'), started_by=session, **extra)
     return {'status': 'started', 'run': scan_runs.get(alert_id)}
 
 @sio.on('generate_report')
@@ -454,6 +459,7 @@ async def run_scan_pipeline(alert_id: str, raw_data: any, run: dict | None = Non
             'title': db_alert.title if db_alert else _fallback.get('title', 'AI Escalation'),
             'source': db_alert.source if db_alert else _fallback.get('source', 'Unknown Agent'),
             'score': (db_alert.rule_level if db_alert else _fallback.get('rule_level', 0)) or 0,
+            'source_system': db_alert.source_system if db_alert else None,
         }
 
         # Reset AI state so re-scan starts visually and logically fresh
@@ -586,18 +592,21 @@ async def run_scan_pipeline(alert_id: str, raw_data: any, run: dict | None = Non
         })
         
         from app.agents.agent_investigator import AgentInvestigator
+        from app.services.siem_investigation.service import agent2_timeout
         async with AsyncSessionLocal() as db:
             investigator = AgentInvestigator()
             try:
-                # Standardized 3-minute safety timeout for Investigator
+                # Safety timeout for the Investigator: room for its SIEM investigation budget (LLM Settings)
                 investigation_results = await asyncio.wait_for(
                     investigator.run(
                         alert_id=alert_id,
                         observables=observables,
                         raw_data={**raw_data, 'title': alert_info['title'], 'source': alert_info['source']},
-                        db=db
+                        db=db,
+                        source_system=alert_info.get('source_system'),
+                        siem_force=bool(run.get('siem')),
                     ),
-                    timeout=120
+                    timeout=agent2_timeout()
                 )
             except asyncio.TimeoutError:
                 print(f"⌛ [Socket] Agent 2 TIMEOUT for {alert_id}")

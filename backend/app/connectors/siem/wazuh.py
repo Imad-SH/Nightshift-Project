@@ -87,7 +87,8 @@ def _parse(alert: Dict[str, Any]) -> WazuhAlert:
 class WazuhConnector(SiemConnector):
     id = "wazuh"
     name = "Wazuh"
-    description = "Open-source SIEM/XDR. The Wazuh manager pushes alerts to Nightshift; its API is used for health checks."
+    description = ("Open-source SIEM/XDR. The Wazuh manager pushes alerts to Nightshift; its API is used for health checks, "
+                   "and its indexer, when set, for Agent 2's read-only searches around each alert.")
     logo = "/assets/Wazuh Logo.png"
     fields = [
         ConnectorField("wazuh_url", "Wazuh API URL", "url", placeholder="https://wazuh-manager.example.local:55000",
@@ -101,7 +102,25 @@ class WazuhConnector(SiemConnector):
         ConnectorField("wazuh_dashboard_version", "Wazuh dashboard version", "select", default=DASHBOARD_NEW,
                        options=((DASHBOARD_NEW, "4.8 or later"), (DASHBOARD_CLASSIC, "4.7 or earlier")),
                        help="Its Discover page changed in 4.8: the Open in Wazuh button needs to know which one to open."),
+        # Searching stored alerts (Agent 2's SIEM investigation, Ask Nightshift): optional, read-only
+        ConnectorField("wazuh_indexer_url", "Wazuh indexer URL", "url", placeholder="https://wazuh-indexer.example.local:9200",
+                       help="The Wazuh indexer (port 9200). With it, Agent 2 and Ask Nightshift search what else "
+                            "happened around an alert. Leave empty to skip SIEM searches."),
+        ConnectorField("wazuh_indexer_user", "Indexer user", placeholder="nightshift-reader",
+                       help="A read-only account: Nightshift only searches. The setup guide shows how to create one."),
+        ConnectorField("wazuh_indexer_password", "Indexer password", "password", bound_to="wazuh_indexer_url"),
+        ConnectorField("wazuh_indexer_verify_tls", "Verify the indexer's TLS certificate", "toggle", default=False,
+                       help="The Wazuh indexer ships a self-signed certificate. Turn on once it has a trusted one."),
+        ConnectorField("wazuh_indexer_index", "Indices to search", default="wazuh-alerts-*", placeholder="wazuh-alerts-*",
+                       help="Add wazuh-archives-* (comma-separated) if the manager keeps every event, not only alerts."),
     ]
+
+    def can_search(self, config: Dict[str, Any]) -> bool:
+        return all(str(config.get(k) or "").strip() for k in ("wazuh_indexer_url", "wazuh_indexer_user", "wazuh_indexer_password"))
+
+    async def search(self, query, config: Dict[str, Any]):
+        from app.connectors.siem.wazuh_search import IndexerClient
+        return await IndexerClient(config).search(query)
 
     def alert_id(self, native_id: str) -> str:
         # Wazuh ids are unique per manager and were stored unprefixed before connectors existed
@@ -174,6 +193,27 @@ class WazuhConnector(SiemConnector):
         )
 
     async def test(self, config: Dict[str, Any]) -> TestResult:
+        api = await self._test_api(config)
+        if not self.can_search(config):
+            return api
+        # The indexer too: both must work for a green check; each part says what it found
+        from app.connectors.siem.search import SearchError
+        from app.connectors.siem.wazuh_search import check
+        try:
+            ok, message, details = await check(config)
+        except SearchError as e:
+            ok, message, details = False, f"Indexer: {e}", {}
+        api_part = api.message if api.message else ""
+        if not (config.get("wazuh_url") and config.get("wazuh_user") and config.get("wazuh_password")):
+            return TestResult(ok, f"Indexer: {message}", {"indexer": details})
+        return TestResult(api.ok and ok, f"{api_part} Indexer: {message}".strip(), {"indexer": details})
+
+    async def health_check(self, config: Dict[str, Any]) -> TestResult:
+        """What the background monitor checks every few seconds: the API only (the indexer is checked by
+        the Test button and reported by each search)."""
+        return await self._test_api(config)
+
+    async def _test_api(self, config: Dict[str, Any]) -> TestResult:
         url = (config.get("wazuh_url") or "").strip().rstrip("/")
         user = (config.get("wazuh_user") or "").strip()
         password = (config.get("wazuh_password") or "").strip()
@@ -224,6 +264,9 @@ class WazuhConnector(SiemConnector):
                 "/var/ossec/integrations/custom-nightshift.ca.",
                 "New alerts at or above <level> appear in Nightshift within seconds. Failures are logged in "
                 "/var/ossec/logs/integrations.log.",
+                "Optional, for Agent 2's SIEM investigation and Ask Nightshift: create a read-only account on the "
+                "Wazuh indexer (the last snippet, run with the indexer's admin account), then enter the indexer URL, "
+                "that user and its password above. Nightshift only searches the alert indices.",
             ],
             "snippets": [
                 {"title": "ossec.conf", "language": "xml", "content": (
@@ -242,5 +285,18 @@ class WazuhConnector(SiemConnector):
                 )},
                 {"title": "/var/ossec/integrations/custom-nightshift", "language": "bash", "content": launcher},
                 {"title": "/var/ossec/integrations/custom-nightshift.py", "language": "python", "content": script},
+                {"title": "Read-only indexer account (optional)", "language": "bash", "content": (
+                    "# On a host that reaches the indexer (port 9200), with the indexer's admin account\n"
+                    "INDEXER=https://<wazuh-indexer>:9200\n"
+                    "ADMIN='admin:<admin password>'\n"
+                    "curl -k -u \"$ADMIN\" -X PUT \"$INDEXER/_plugins/_security/api/roles/nightshift_reader\" \\\n"
+                    "  -H 'Content-Type: application/json' \\\n"
+                    "  -d '{\"cluster_permissions\":[\"cluster_composite_ops_ro\"],"
+                    "\"index_permissions\":[{\"index_patterns\":[\"wazuh-alerts-*\",\"wazuh-archives-*\"],\"allowed_actions\":[\"read\"]}]}'\n"
+                    "curl -k -u \"$ADMIN\" -X PUT \"$INDEXER/_plugins/_security/api/internalusers/nightshift-reader\" \\\n"
+                    "  -H 'Content-Type: application/json' -d '{\"password\":\"<a strong password>\"}'\n"
+                    "curl -k -u \"$ADMIN\" -X PUT \"$INDEXER/_plugins/_security/api/rolesmapping/nightshift_reader\" \\\n"
+                    "  -H 'Content-Type: application/json' -d '{\"users\":[\"nightshift-reader\"]}'"
+                )},
             ],
         }

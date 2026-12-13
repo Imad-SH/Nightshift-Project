@@ -8,7 +8,7 @@ import { Check, LogOut, Pencil, X } from 'lucide-react';
 import { cn } from './DashboardLayout';
 import { usePresence, useSocket, savedStatus, setMyStatus } from '../hooks/useSocket';
 import { useSocAuth } from '../contexts/AuthContext';
-import { CHOOSABLE, STATUS_INFO, initials, shownStatus, useMyPresence, useMyUsername, userColor, type ShownStatus } from '../utils/presence';
+import { CHOOSABLE, STATUS_INFO, initials, lookLabel, shownStatus, useMyPresence, useMyUsername, userColor, type PresenceLook, type ShownStatus } from '../utils/presence';
 import type { PresenceStatus, PresenceUser } from '../types';
 
 // Longest status message (the server cuts longer ones)
@@ -54,14 +54,19 @@ export const AvatarStack = ({ users, size = 18, max = 3, ring, title }: {
     );
 };
 
-/** Top bar: who is online. Hover for the list, with the alert each colleague has open. */
+/** Top bar: which colleagues are online. Hover for the list, with the alert each one has open. */
 export const TeamPresence = () => {
     const users = usePresence();
     const me = useMyUsername();
     const [open, setOpen] = useState(false);
-    // Colleagues first, you last
-    const ordered = useMemo(() => [...users.filter(u => u.username !== me), ...users.filter(u => u.username === me)], [users, me]);
-    if (ordered.length === 0) return null;
+    // Colleagues only (your own status is in your menu), and not those showing as offline
+    const colleagues = useMemo(() => users.filter(u => u.username !== me && shownStatus(u) !== 'off_shift'), [users, me]);
+    // Nothing to show when no colleague is online (or not connected yet). Close the list too, so it
+    // does not reappear already open when someone comes online.
+    if (colleagues.length === 0) {
+        if (open) setOpen(false);
+        return null;
+    }
 
     return (
         <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
@@ -72,9 +77,9 @@ export const TeamPresence = () => {
                     open ? "bg-cyan-500/20 border-cyan-400" : "bg-cyan-950/40 border-cyan-500/30 hover:border-cyan-400/60"
                 )}
             >
-                <AvatarStack users={ordered} size={22} max={4} ring="ring-[#0a2a33]" />
-                <span className="text-[11.5px] font-semibold text-cyan-100 leading-none whitespace-nowrap">
-                    {ordered.length} online
+                <AvatarStack users={colleagues} size={22} max={4} ring="ring-[#0a2a33]" />
+                <span className="text-[11.5px] font-semibold leading-none whitespace-nowrap text-cyan-100">
+                    {colleagues.length} online
                 </span>
             </button>
 
@@ -86,7 +91,7 @@ export const TeamPresence = () => {
                         exit={{ opacity: 0, y: 10, scale: 0.95 }}
                         className="absolute top-full right-0 pt-3 z-[1001] w-[320px]"
                     >
-                        <TeamPanel users={ordered} me={me} onPick={() => setOpen(false)} />
+                        <TeamPanel users={colleagues} onPick={() => setOpen(false)} />
                     </motion.div>
                 )}
             </AnimatePresence>
@@ -94,7 +99,7 @@ export const TeamPresence = () => {
     );
 };
 
-const TeamPanel = ({ users, me, onPick }: { users: PresenceUser[]; me: string | undefined; onPick: () => void }) => {
+const TeamPanel = ({ users, onPick }: { users: PresenceUser[]; onPick: () => void }) => {
     // Rendered only while open, so the header does not follow every alert update
     const { alerts } = useSocket();
     const titleOf = (id: string) => alerts.find(a => a.id === id)?.title || `Alert ${id.slice(0, 10)}…`;
@@ -102,7 +107,7 @@ const TeamPanel = ({ users, me, onPick }: { users: PresenceUser[]; me: string | 
         window.dispatchEvent(new CustomEvent('open-alert', { detail: { alert_id: id } }));
         onPick();
     };
-    // "2 available · 1 on an incident"
+    // "2 available · 1 busy"
     const counts = (['available', 'incident', 'break', 'away', 'off_shift'] as ShownStatus[])
         .map(s => [s, users.filter(u => shownStatus(u) === s).length] as const)
         .filter(([, n]) => n > 0)
@@ -120,18 +125,15 @@ const TeamPanel = ({ users, me, onPick }: { users: PresenceUser[]; me: string | 
             </div>
             <div className="max-h-[340px] overflow-y-auto cyber-scrollbar">
                 {users.map(u => {
-                    const isMe = u.username === me;
                     const status = STATUS_INFO[shownStatus(u)];
                     return (
                         <div key={u.username} className="flex items-start gap-2.5 px-2.5 py-2 rounded-lg">
                             <span className="relative mt-0.5">
                                 <Avatar username={u.username} name={u.name} size={26} ring="ring-transparent" title={u.name} />
-                                <StatusDot status={shownStatus(u)} ring="ring-[#092a35]" />
+                                <StatusDot status={shownStatus(u)} size={14} />
                             </span>
                             <div className="min-w-0 flex-1">
-                                <div className="text-[12.5px] font-semibold text-cyan-50 truncate">
-                                    {u.name}{isMe && <span className="ml-1.5 text-[10.5px] font-normal text-cyan-300/60">(you)</span>}
-                                </div>
+                                <div className="text-[12.5px] font-semibold text-cyan-50 truncate">{u.name}</div>
                                 <div className="flex items-baseline gap-1.5 text-[11px] min-w-0" title={u.message ? `${status.label}: ${u.message}` : status.hint}>
                                     <span className={cn("shrink-0 font-semibold", status.text)}>{status.label}</span>
                                     {u.message && <span className="truncate text-slate-300 italic">“{u.message}”</span>}
@@ -160,12 +162,50 @@ const TeamPanel = ({ users, me, onPick }: { users: PresenceUser[]; me: string | 
     );
 };
 
-/** The coloured dot on an avatar's corner: the analyst's status */
-export const StatusDot = ({ status, ring = 'ring-slate-950', className }: { status: ShownStatus; ring?: string; className?: string }) => (
-    <span
-        title={STATUS_INFO[status].label}
-        className={cn("absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2", STATUS_INFO[status].dot, ring, className)}
-    />
+/**
+ * A status badge drawn like Microsoft Teams': green with a tick (available), red (busy), amber with a
+ * clock (be right back, away), a grey ring with a cross (offline). With `surface`, the colour behind it,
+ * the badge gets a cut-out ring of that colour, as on an avatar's corner.
+ */
+export const StatusIcon = ({ status, size = 12, surface, label, className }: {
+    status: PresenceLook; size?: number; surface?: string; label?: string; className?: string;
+}) => {
+    const offline = status === 'off_shift' || status === 'offline';
+    const color = offline ? STATUS_INFO.off_shift.color : STATUS_INFO[status].color;
+    const k = surface ? 0.75 : 1;
+    return (
+        <svg width={size} height={size} viewBox="0 0 16 16" className={cn("shrink-0", className)}
+            role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
+            {label && <title>{label}</title>}
+            {surface && <circle cx="8" cy="8" r="8" fill={surface} />}
+            <g transform={`translate(8 8) scale(${k}) translate(-8 -8)`}>
+                {offline ? (
+                    <>
+                        <circle cx="8" cy="8" r="7.1" fill="none" stroke={color} strokeWidth="1.8" />
+                        <path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+                    </>
+                ) : (
+                    <>
+                        <circle cx="8" cy="8" r="8" fill={color} />
+                        {status === 'available' && (
+                            <path d="M4.7 8.3l2.3 2.3 4.4-4.6" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                        )}
+                        {(status === 'break' || status === 'away') && (
+                            <path d="M8 4.5v3.9l2.5 1.6" fill="none" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                        )}
+                    </>
+                )}
+            </g>
+        </svg>
+    );
+};
+
+/** The status badge on an avatar's corner; `surface` is the panel colour behind the avatar */
+export const StatusDot = ({ status, size = 12, surface = '#092a35', className }: {
+    status: PresenceLook; size?: number; surface?: string; className?: string;
+}) => (
+    <StatusIcon status={status} size={size} surface={surface} label={lookLabel(status)}
+        className={cn("absolute -bottom-1 -right-1", className)} />
 );
 
 /** Top bar: your avatar. Click for your card: name, email, role, status, status message, sign out. */
@@ -218,7 +258,7 @@ export const UserMenu = () => {
                 )}
             >
                 <Avatar username={username} name={name} size={34} ring="ring-transparent" title="" />
-                <StatusDot status={shown} ring="ring-[#092a35]" className="w-3 h-3" />
+                <StatusDot status={shown} size={16} />
             </button>
 
             <AnimatePresence>
@@ -236,7 +276,7 @@ export const UserMenu = () => {
                             <div className="flex items-center gap-3 px-4 pt-4 pb-3.5">
                                 <span className="relative shrink-0">
                                     <Avatar username={username} name={name} size={46} ring="ring-transparent" title="" />
-                                    <StatusDot status={shown} ring="ring-[#092a35]" className="w-3.5 h-3.5" />
+                                    <StatusDot status={shown} size={18} className="-bottom-0.5 -right-0.5" />
                                 </span>
                                 <div className="min-w-0">
                                     <div className="text-[14px] font-semibold text-cyan-50 truncate" title={name}>{name}</div>
@@ -257,7 +297,7 @@ export const UserMenu = () => {
                                         onClick={() => setMyStatus(s, message)}
                                         className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-cyan-500/10 transition-colors"
                                     >
-                                        <span className={cn("shrink-0 w-2.5 h-2.5 rounded-full", STATUS_INFO[s].dot)} />
+                                        <StatusIcon status={s} size={16} />
                                         <span className="min-w-0 flex-1">
                                             <span className="block text-[12.5px] text-cyan-50 leading-tight">{STATUS_INFO[s].label}</span>
                                             <span className="block text-[10.5px] text-slate-400 leading-tight truncate">{STATUS_INFO[s].hint}</span>

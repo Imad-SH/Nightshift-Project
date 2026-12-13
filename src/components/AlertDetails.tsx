@@ -33,6 +33,10 @@ import { runLabel, runTime, useMyUsername } from '../utils/presence';
 import { aiVerdict, VERDICT_LOOK } from '../utils/aiVerdict';
 import { soarInfo } from '../soar';
 import type { ScanRun } from '../types';
+import { SiemInvestigationTab, SiemVerdictLine } from './SiemInvestigation';
+import { hasReport, siemOf } from '../utils/siemInvestigation';
+import { threatIntelOf, triageOf } from '../utils/threatIntel';
+import { ThreatIntelSummary } from './ThreatIntelSummary';
 
 const ENTITY_ICON: Record<EntityKind, any> = {
     user: User, host: Monitor, ip: Globe, process: Cpu, file: FileText, hash: Hash,
@@ -145,10 +149,22 @@ const RawLogPanel = ({ fullLog, className }: { fullLog: string; className?: stri
     );
 };
 
-type Tab = 'overview' | 'fields' | 'raw';
+type Tab = 'overview' | 'siem' | 'fields' | 'raw';
 
-const AlertDetailsView = ({ alert }: { alert: any }) => {
-    const [tab, setTab] = useState<Tab>('overview');
+/** Open the panel on a tab, from outside it (n changes with every request) */
+export interface OpenTabRequest { tab: 'siem'; alertId: string; n: number }
+
+const AlertDetailsView = ({ alert, openRequest }: { alert: any; openRequest?: OpenTabRequest | null }) => {
+    // Opened from elsewhere on a given tab (Agent 2's tooltip in the graph): start there; a request made
+    // for another alert does not count
+    const forThis = openRequest && openRequest.alertId === alert.id ? openRequest : null;
+    const [tab, setTab] = useState<Tab>(forThis ? forThis.tab : 'overview');
+    // A new request while open: switch tab (state adjusted during render, as React recommends for this)
+    const [seenRequest, setSeenRequest] = useState(forThis?.n);
+    if (forThis && forThis.n !== seenRequest) {
+        setSeenRequest(forThis.n);
+        setTab(forThis.tab);
+    }
     const [query, setQuery] = useState('');
     const [allEntities, setAllEntities] = useState(false);
     const { copied, copy } = useCopy();
@@ -243,8 +259,18 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
     const q = query.trim().toLowerCase();
     const shownFields = q ? info.fields.filter(r => r.path.toLowerCase().includes(q) || r.value.toLowerCase().includes(q)) : info.fields;
 
+    // Agent 2's SIEM investigation: shown once the alert was analysed, or while an analysis runs
+    const scanning = alert.pipeline_status === 'running';
+    // While a new analysis runs, only its own result (not the previous run's, still stored with the alert)
+    const siem = scanning ? siemOf({ node_results: alert.node_results }, null) : siemOf(alert, rawData);
+    const intel = scanning ? threatIntelOf({ node_results: alert.node_results }, null) : threatIntelOf(alert, rawData);
+    const triage = scanning ? triageOf({ node_results: alert.node_results }, null) : triageOf(alert, rawData);
+    const showSiem = !!siem || scanning || !!verdict;
+    const investigateInSiem = () => window.dispatchEvent(new CustomEvent('nightshift:investigate-siem', { detail: { alert_id: alert.id } }));
+
     const tabs: { id: Tab; label: string; count?: number }[] = [
         { id: 'overview', label: 'Overview' },
+        ...(showSiem ? [{ id: 'siem' as Tab, label: 'SIEM investigation', count: hasReport(siem) ? (siem.searches || []).length : undefined }] : []),
         { id: 'fields', label: 'All fields', count: info.fields.length },
         { id: 'raw', label: fullLog ? 'Raw log & JSON' : 'JSON' },
     ];
@@ -354,6 +380,7 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                                         )}
                                     </div>
                                     {aiSummary && <p className="mt-2 max-w-[85ch] text-[12.5px] text-slate-300 leading-relaxed [text-wrap:pretty]">{aiSummary}</p>}
+                                    <SiemVerdictLine siem={siem} onOpen={() => openTab('siem')} />
                                     {runText && (
                                         <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
                                             {runStarterName && <Avatar username={runStarterName.username} name={runStarterName.name} size={15} ring="ring-transparent" />}
@@ -477,6 +504,11 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                             </div>
                         )}
 
+                        {/* What the threat-intelligence services say about each public indicator, weighed */}
+                        {((intel && intel.length > 0) || triage.some(d => d.decision === 'skip')) && (
+                            <ThreatIntelSummary items={intel || []} triage={triage} alertId={alert.id} copied={copied} copy={copy} />
+                        )}
+
                         {/* Key facts and the raw log on the left, Rule & source on the right across both:
                             the shorter side stretches, so no gap opens under a short card (index.css) */}
                         <div className={cn("alert-overview-grid", !showLogPanel && "alert-overview-grid--no-log")}>
@@ -556,6 +588,11 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
                     </div>
                 )}
 
+                {tab === 'siem' && (
+                    <SiemInvestigationTab siem={siem} scanning={scanning} stage={alert.current_node} logs={alert.log_monologue || []}
+                        onInvestigate={investigateInSiem} copied={copied} copy={copy} />
+                )}
+
                 {tab === 'fields' && (
                     <div className="flex flex-col gap-2">
                         <div className="relative">
@@ -599,8 +636,8 @@ const AlertDetailsView = ({ alert }: { alert: any }) => {
     );
 };
 
-export const AlertDetails = ({ alert }: { alert: any }) => {
+export const AlertDetails = ({ alert, openTab }: { alert: any; openTab?: OpenTabRequest | null }) => {
     if (!alert) return <div className="h-full flex items-center justify-center text-slate-400 font-mono">SELECT_SIGNAL</div>;
     // Keyed by alert so the tab and the field filter start fresh for each alert
-    return <AlertDetailsView key={alert.id} alert={alert} />;
+    return <AlertDetailsView key={alert.id} alert={alert} openRequest={openTab} />;
 };

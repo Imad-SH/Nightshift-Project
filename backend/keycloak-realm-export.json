@@ -670,6 +670,8 @@
     {
       "id": "b86bbb94-3cf2-4aab-8ebb-a1d4a4267cd1",
       "clientId": "bluesec-frontend",
+      "rootUrl": "http://localhost:5173",
+      "baseUrl": "/",
       "surrogateAuthRequired": false,
       "enabled": true,
       "alwaysDisplayInConsole": false,

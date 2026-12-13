@@ -5,6 +5,18 @@
         <span id="ns-greeting">Welcome back</span>
     <#elseif section = "form">
         <p class="ns-lede">Sign in to your ${properties.productName!'Nightshift'} workspace.</p>
+        <script>
+            // The application this sign-in returns to (redirect_uri, already checked by Keycloak before this page is
+            // shown), so the "sign-in page expired" page can start a fresh sign-in there (see error.ftl)
+            (function () {
+                try {
+                    var target = new URL(new URLSearchParams(window.location.search).get('redirect_uri') || '');
+                    if (target.protocol === 'http:' || target.protocol === 'https:') {
+                        window.localStorage.setItem('ns-app-origin', target.origin + '/');
+                    }
+                } catch (e) { /* no redirect_uri on this page (a retry after a wrong password): keep the saved one */ }
+            })();
+        </script>
         <div id="kc-form">
           <div id="kc-form-wrapper">
             <#if realm.password>

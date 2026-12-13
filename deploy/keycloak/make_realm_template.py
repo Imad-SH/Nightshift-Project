@@ -49,6 +49,8 @@ def main(export_path: str) -> None:
         client["redirectUris"] = [f"{PUBLIC_URL}/*"]
         client["webOrigins"] = ["+"]
         client["rootUrl"] = PUBLIC_URL
+        # The application's address on Keycloak's own pages ("Back to application", and the expired sign-in page)
+        client["baseUrl"] = "/"
         attributes = client.setdefault("attributes", {})
         attributes["pkce.code.challenge.method"] = "S256"
         attributes["post.logout.redirect.uris"] = "+"

@@ -71,7 +71,15 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
         // Detection Coverage (rules mapping) (empty = Agent-03's model)
         rulesMappingModel: '',
         rulesMappingPrompt: '',
-        localRulesMappingModel: ''
+        localRulesMappingModel: '',
+        // Agent-02's SIEM investigation (empty model = Agent-01's)
+        agent2Model: '',
+        agent2Prompt: '',
+        localAgent2Model: '',
+        siemMode: 'every_scan',
+        siemLookback: 30,
+        siemMaxSearches: 16,
+        siemTimeBudget: 90
     });
 
     const handleSaveGateway = async () => {
@@ -186,7 +194,14 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                         localAgent3Model: data.local_agent3_model || prev.localAgent3Model,
                         rulesMappingModel: data.rules_mapping_model ?? prev.rulesMappingModel,
                         rulesMappingPrompt: data.rules_mapping_prompt ?? prev.rulesMappingPrompt,
-                        localRulesMappingModel: data.local_rules_mapping_model ?? prev.localRulesMappingModel
+                        localRulesMappingModel: data.local_rules_mapping_model ?? prev.localRulesMappingModel,
+                        agent2Model: data.agent2_model ?? prev.agent2Model,
+                        agent2Prompt: data.agent2_prompt ?? prev.agent2Prompt,
+                        localAgent2Model: data.local_agent2_model ?? prev.localAgent2Model,
+                        siemMode: data.siem_investigation_mode || prev.siemMode,
+                        siemLookback: Number(data.siem_investigation_lookback_days) || prev.siemLookback,
+                        siemMaxSearches: Number(data.siem_investigation_max_searches) || prev.siemMaxSearches,
+                        siemTimeBudget: Number(data.siem_investigation_time_budget) || prev.siemTimeBudget
                     }));
 
                     if (data.ai_architecture) {
@@ -269,6 +284,13 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
             { key: 'rules_mapping_model', value: configData.rulesMappingModel },
             { key: 'rules_mapping_prompt', value: configData.rulesMappingPrompt },
             { key: 'local_rules_mapping_model', value: configData.localRulesMappingModel },
+            { key: 'agent2_model', value: configData.agent2Model },
+            { key: 'agent2_prompt', value: configData.agent2Prompt },
+            { key: 'local_agent2_model', value: configData.localAgent2Model },
+            { key: 'siem_investigation_mode', value: configData.siemMode },
+            { key: 'siem_investigation_lookback_days', value: configData.siemLookback },
+            { key: 'siem_investigation_max_searches', value: configData.siemMaxSearches },
+            { key: 'siem_investigation_time_budget', value: configData.siemTimeBudget },
             { key: 'ai_architecture', value: arch }
         ];
 
@@ -738,6 +760,8 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                     <div className="space-y-8">
                                         {[
                                             { id: 'agent1', label: 'Agent-01', sub: 'IoC Extraction' },
+                                            // SIEM investigation: chooses the follow-up searches and writes what they found; empty = Agent-01's model
+                                            { id: 'agent2', label: 'Agent-02', sub: 'SIEM investigation' },
                                             { id: 'agent3', label: 'Agent-03', sub: 'Analysis & Final Verdict' },
                                             // Detection Coverage (rules mapping): suggests ATT&CK techniques for imported rules; empty = Agent-03's model
                                             { id: 'rulesMapping', label: 'Rules mapping', sub: 'ATT&CK suggestions for imported rules' }
@@ -761,8 +785,9 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                             const allModels = isFetchingThis ? [] : (dynamicModels?.length ? dynamicModels : fallbackModels);
                                             const searchTerm = (modelSearch[ag.id] || '').toLowerCase();
                                             const filtered = searchTerm ? allModels.filter(m => m.label.toLowerCase().includes(searchTerm)) : allModels;
-                                            // Rules mapping can follow Agent-03 (no model of its own)
-                                            const models = ag.id === 'rulesMapping' && !searchTerm && !isFetchingThis ? [{ value: '', label: 'Same as Agent-03' }, ...filtered] : filtered;
+                                            // Rules mapping can follow Agent-03, and Agent-02 Agent-01 (no model of their own)
+                                            const followLabel = ag.id === 'rulesMapping' ? 'Same as Agent-03' : ag.id === 'agent2' ? 'Same as Agent-01' : null;
+                                            const models = followLabel && !searchTerm && !isFetchingThis ? [{ value: '', label: followLabel }, ...filtered] : filtered;
                                             const currentModel = allModels.find(m => m.value === currentModelValue) || (currentModelValue ? { value: currentModelValue as string, label: (currentModelValue as string).split('/').pop() || currentModelValue as string } : null);
 
                                             return (
@@ -804,7 +829,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                                                             setConfigData({...configData, [localKey]: e.target.value});
                                                                         }}
                                                                         className="bg-transparent text-[11px] font-black text-white uppercase tracking-widest outline-none placeholder:text-white/20 flex-1"
-                                                                        placeholder={ag.id === 'rulesMapping' ? "SAME AS AGENT-03 (LEAVE EMPTY)" : "ENTER MODEL NAME (e.g. llama3)..."}
+                                                                        placeholder={ag.id === 'rulesMapping' ? "SAME AS AGENT-03 (LEAVE EMPTY)" : ag.id === 'agent2' ? "SAME AS AGENT-01 (LEAVE EMPTY)" : "ENTER MODEL NAME (e.g. llama3)..."}
                                                                     />
                                                                 </div>
                                                             ) : (
@@ -835,7 +860,7 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                                                                     {fetchingModels === ag.id ? <Loader2 size={14} className="animate-spin" /> : <Bot size={14} />}
                                                                                 </span>
                                                                                 <span className="text-[11px] font-black text-white uppercase tracking-widest">
-                                                                                    {currentModel?.label || (ag.id === 'rulesMapping' ? 'Same as Agent-03' : "Select Model")}
+                                                                                    {currentModel?.label || followLabel || "Select Model"}
                                                                                 </span>
                                                                             </div>
                                                                             <ChevronDown className="text-emerald-500 transition-transform duration-300" size={16} />
@@ -897,9 +922,12 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                                                         <textarea
                                                             value={configData[`${ag.id}Prompt` as keyof typeof configData] || ''}
                                                             onChange={(e) => setConfigData({...configData, [`${ag.id}Prompt`]: e.target.value})}
-                                                            placeholder={ag.id === 'rulesMapping' ? "Extra instructions for mapping detection rules to ATT&CK, for example your SIEM's naming conventions." : "Provide additional context or instructions for this agent to use in its system prompt."}
+                                                            placeholder={ag.id === 'rulesMapping' ? "Extra instructions for mapping detection rules to ATT&CK, for example your SIEM's naming conventions."
+                                                                : ag.id === 'agent2' ? "Extra instructions for the SIEM investigation, for example the accounts and addresses that are normal in your environment."
+                                                                : "Provide additional context or instructions for this agent to use in its system prompt."}
                                                             className="w-full h-40 bg-emerald-950/80 border border-emerald-500/40 rounded-2xl p-6 text-xs font-mono text-emerald-100/70 focus:outline-none focus:border-emerald-400 custom-scrollbar resize-none leading-relaxed transition-all"
                                                         />
+                                                        {ag.id === 'agent2' && <SiemInvestigationOptions config={configData} onChange={(patch) => setConfigData({ ...configData, ...patch })} />}
                                                     </div>
                                                 </div>
                                             );
@@ -926,6 +954,54 @@ export const LLMSettings = ({ onSubTabChange }: { onSubTabChange?: (tab: string 
                     </motion.div>
                 )}
             </AnimatePresence>
+        </div>
+    );
+};
+
+/** Agent-02's SIEM investigation: when it runs, and how far it may go for each alert */
+const SIEM_MODES = [
+    { value: 'every_scan', label: 'Every scan', hint: 'Agent 2 searches the SIEM for every analysed alert.' },
+    { value: 'on_demand', label: 'On demand', hint: 'Only when an analyst clicks Investigate in the SIEM on an alert.' },
+    { value: 'off', label: 'Off', hint: 'Agent 2 does not search the SIEM.' },
+] as const;
+
+const SiemInvestigationOptions = ({ config, onChange }: {
+    config: { siemMode: string; siemLookback: number; siemMaxSearches: number; siemTimeBudget: number };
+    onChange: (patch: Partial<{ siemMode: string; siemLookback: number; siemMaxSearches: number; siemTimeBudget: number }>) => void;
+}) => {
+    const numbers = [
+        { key: 'siemLookback' as const, label: 'Look back', unit: 'days', min: 1, max: 90, hint: 'How far back it compares (usual activity, first time seen).' },
+        { key: 'siemMaxSearches' as const, label: 'Searches', unit: 'max', min: 3, max: 30, hint: 'Searches per alert, follow-ups included.' },
+        { key: 'siemTimeBudget' as const, label: 'Time limit', unit: 'seconds', min: 30, max: 150, hint: 'For the searches and the AI steps together.' },
+    ];
+    const mode = SIEM_MODES.find(m => m.value === config.siemMode) || SIEM_MODES[0];
+    return (
+        <div className="space-y-4 pt-2">
+            <p className="text-[9px] font-mono font-black text-emerald-500/60 uppercase tracking-[0.3em] px-1">SIEM investigation</p>
+            <div role="radiogroup" aria-label="When the SIEM investigation runs" className="grid grid-cols-3 gap-1 p-1 bg-emerald-950/80 border border-emerald-500/40 rounded-2xl">
+                {SIEM_MODES.map(m => (
+                    <button key={m.value} role="radio" aria-checked={config.siemMode === m.value} onClick={() => onChange({ siemMode: m.value })}
+                        className={cn("py-2.5 rounded-xl text-[11px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400/70",
+                            config.siemMode === m.value ? "bg-emerald-500/20 text-white" : "text-emerald-100/60 hover:text-emerald-100 hover:bg-emerald-500/10")}>
+                        {m.label}
+                    </button>
+                ))}
+            </div>
+            <p className="text-[11.5px] text-emerald-100/60 px-1 -mt-2">{mode.hint} It needs the Wazuh indexer under Integrations.</p>
+            <div className={cn("grid grid-cols-3 gap-3 transition-opacity", config.siemMode === 'off' && "opacity-40 pointer-events-none")}>
+                {numbers.map(n => (
+                    <label key={n.key} className="flex flex-col gap-1.5" title={n.hint}>
+                        <span className="text-[11px] font-semibold text-emerald-100/80 px-1">{n.label}</span>
+                        <span className="flex items-center gap-2 px-4 py-3 bg-emerald-950/80 border border-emerald-500/40 rounded-2xl focus-within:border-emerald-400/70 transition-colors">
+                            <input type="number" min={n.min} max={n.max} value={config[n.key]}
+                                onChange={(e) => onChange({ [n.key]: e.target.value === '' ? n.min : Math.max(n.min, Math.min(n.max, Number(e.target.value))) })}
+                                className="w-full bg-transparent text-[13px] font-mono tabular-nums text-white outline-none" />
+                            <span className="text-[10.5px] text-emerald-100/50 whitespace-nowrap">{n.unit}</span>
+                        </span>
+                        <span className="text-[10.5px] leading-snug text-emerald-100/45 px-1">{n.hint}</span>
+                    </label>
+                ))}
+            </div>
         </div>
     );
 };

@@ -12,6 +12,9 @@ for security and privacy reviews.
 | **Threat-intelligence services** | Public indicators only (public IPs, domains, URLs, hashes, emails, CVE IDs) | When an alert is AI-scanned | Do not configure those services |
 | **Your SOAR** | Case title, description with the AI analysis, indicators | On escalation | Choose "none" |
 | **Your Wazuh API** | Your Wazuh API credentials | Health check every 15 s | Leave the API settings empty |
+| **Your Wazuh indexer** | Read-only searches for the alert's accounts, hosts, addresses and files, with the read-only account you set | When an alert is AI-scanned (or on demand), if the indexer is set under Integrations | Leave the indexer settings empty, or set the SIEM investigation to Off |
+| **LLM provider** | Summaries of those search results (counts, rule names, accounts, addresses, a few log lines) | Same, for Agent 2's follow-up choices and summary, and the verdict | Use a local LLM |
+| **LLM provider** | An analyst's Ask Nightshift question, the open alert's rule and entities if they keep it attached, the results of the searches it ran, and for a follow-up the last 4 questions and answers of the same conversation | When an analyst asks a question | Use a local LLM |
 | **MITRE's ATT&CK repository** (raw.githubusercontent.com) | Nothing about you: a download of MITRE's public ATT&CK data | Once a day, and only a new ATT&CK release is downloaded | `MITRE_AUTO_UPDATE=false` |
 | **BlueSec's image registry** | Your registry account, to download the Nightshift images (no alert or configuration data) | Installing and upgrading, small package only | Use the full package |
 | **BlueSec** (otherwise) | Nothing | Never | — |
@@ -36,9 +39,18 @@ Anthropic, Google Gemini, any OpenAI-compatible endpoint, or a **local model**
 - **Extraction (agent 1)** receives the alert's full content as received from the SIEM.
   This can include host names, user names, IP addresses, command lines, file paths and
   log lines.
+- **SIEM investigation (agent 2)** searches your Wazuh indexer, read-only, around the alert:
+  the same account's and address's history, what happened on the host just before and after,
+  how widespread a file or program is. Its model (Agent-02 in LLM Settings, by default
+  Agent-01's) receives the alert (rule, time, entities and an excerpt of its fields) and the
+  answers to the searches, to write the questions to ask for this alert and to summarise the
+  answers. It never writes a query: each question comes back as a structured search that
+  Nightshift checks (every value searched for must appear in the alert or in results already
+  found; time windows and the number of searches are capped) before running it read-only.
+  The searches themselves never leave your network; their answers reach the model.
 - **Verdict (agent 3)** receives the alert, the extracted indicators, the
-  threat-intelligence results and internal statistics (how often the rule fired, on
-  which hosts).
+  threat-intelligence results, internal statistics (how often the rule fired, on
+  which hosts) and the SIEM investigation's findings.
 
 With a cloud provider, this data leaves your network and is subject to the provider's
 terms. With a local model, nothing leaves your network.
@@ -74,6 +86,9 @@ Host names, user names, file paths and registry keys are analyzed locally and ne
 |---|---|---|
 | Alerts, AI results, settings | PostgreSQL (Docker volume) | Server access only |
 | Imported rule sets (rules, their ATT&CK mapping) | PostgreSQL | Visible only to the analyst who imported them, unless they share them with the team |
+| Ask Nightshift questions, with the searches they ran and the answers | PostgreSQL, kept 365 days | Each analyst sees only their own; clearing the list hides them but keeps the record of who searched what |
+| Ask Nightshift conversations (a title, the owner, the alert it started from) | PostgreSQL, kept 365 days after the last question | Private to their owner: no other account, administrators included, can list, open, rename, delete or continue them in the app; deleting one hides it, its questions stay in the record |
+| Agent 2's SIEM investigation (searches, counts, a few events per search) | PostgreSQL, with the alert's AI results | Same as the alert |
 | API keys, passwords, intake tokens entered in the UI | PostgreSQL | **Encrypted** (Fernet: AES-128-CBC + HMAC-SHA256) with the installation key `NIGHTSHIFT_SECRET_KEY` |
 | Accounts | PostgreSQL (Keycloak) | Password hashes (Keycloak) |
 | Internal service passwords, encryption key | `/opt/nightshift/nightshift.env` | Readable by root only |

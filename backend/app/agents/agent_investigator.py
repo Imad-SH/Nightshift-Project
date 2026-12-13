@@ -70,10 +70,100 @@ class AgentInvestigator:
                 "akamai.com", "apple.com", "github.com", "windows.com", "office.com", "google.co.uk"
             }
 
-    async def run(self, alert_id: str, observables: Dict[str, Any], raw_data: Dict[str, Any], db=None) -> Dict[str, Any]:
+    async def _siem_investigation(self, alert_id: str, observables: Dict[str, Any], raw_data: Dict[str, Any],
+                                  source_system: Optional[str], force: bool) -> Dict[str, Any]:
+        """Searches the SIEM around the alert (app/services/siem_investigation). Never raises: a failure
+        becomes a report with status "error", and the rest of Agent 2 carries on."""
+        try:
+            from app.services.siem_investigation.service import investigate
+
+            async def emit(text: str):
+                await self._emit_log(alert_id, text)
+
+            flat = {k: [str(x) for x in (v or [])] for k, v in (observables or {}).items() if isinstance(v, list)}
+            return await investigate(alert_id, raw_data, flat, source_system, emit, force=force)
+        except Exception as e:
+            print(f"[Agent Investigator] SIEM investigation failed: {e}")
+            await self._emit_log(alert_id, f"[SIEM] Investigation failed: {e}")
+            return {"status": "error", "message": f"The SIEM investigation failed: {e}"}
+
+    async def _choose_lookups(self, alert_id: str, sanitized: List[Dict[str, str]], observables: Dict[str, Any],
+                              raw_data: Dict[str, Any]):
+        """(indicators to look up, every decision with its reason, notes): app/services/ioc_triage.py. Never
+        raises: without it, every indicator is looked up as before."""
+        try:
+            from app.services.ioc_triage import triage
+            from app.services.siem_investigation.entities import extract
+            from app.services.siem_investigation.planner import alert_block
+            from app.services.siem_investigation.service import _llms
+            flat = {k: [str(x) for x in (v or [])] for k, v in (observables or {}).items() if isinstance(v, list)}
+            block = alert_block(extract(raw_data, flat, alert_id).to_dict())
+            to_check, decisions, notes = await triage(sanitized, block, _llms())
+            skipped = [d for d in decisions if d["decision"] == "skip"]
+            if skipped:
+                await self._emit_log(alert_id, f"[Triage] {len(skipped)} indicator(s) not worth a lookup: "
+                                     + "; ".join(f"{d['ioc'][:60]} ({d['why']})" for d in skipped[:4]))
+            return to_check, decisions, notes
+        except Exception as e:
+            print(f"[Agent Investigator] Indicator triage failed: {e}")
+            return sanitized, [{**c, "decision": "check", "why": "", "by": "rule"} for c in sanitized], \
+                [f"The choice of indicators failed ({e}): every indicator was checked."]
+
+    async def _stored_flags(self, db, candidates: List[Dict[str, str]]) -> Dict[str, Any]:
+        """Indicators flagged in earlier scans, by key (empty without a database)."""
+        if db is None or not candidates:
+            return {}
+        try:
+            from app.services.ioc_store import known
+            return await known(db, candidates)
+        except Exception as e:
+            print(f"[Agent Investigator] Flagged indicators store unavailable: {e}")
+            return {}
+
+    @staticmethod
+    def _reused_records(stored: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The stored answers, marked as such (not asked again)."""
+        out = []
+        for row in stored.values():
+            for r in row.records or []:
+                out.append({**r, "_refined": True, "from_store": row.checked_at.isoformat() if row.checked_at else None})
+        return out
+
+    @staticmethod
+    def _mark_stored(summaries: List[Dict[str, Any]], stored: Dict[str, Any], decisions: List[Dict[str, Any]]) -> None:
+        """Say on each reused indicator when the services were asked, and that it can be checked again."""
+        from app.services.ioc_store import key_of
+        for s in summaries:
+            row = stored.get(key_of(s["ioc"], s.get("type") or ""))
+            if row is None:
+                continue
+            when = row.checked_at.strftime("%b %d, %Y") if row.checked_at else "an earlier scan"
+            s["from_store"] = {"checked_at": row.checked_at.isoformat() if row.checked_at else None,
+                               "first_flagged_at": row.first_flagged_at.isoformat() if row.first_flagged_at else None}
+            s["text"] = f"From the check of {when}, kept because it was flagged (not asked again). " + s["text"]
+        for d in decisions:
+            if d["decision"] == "check" and key_of(d["ioc"], d["type"]) in stored:
+                d["decision"] = "stored"
+                d["why"] = "Flagged in an earlier scan: its stored answers were reused."
+
+    async def _remember_flags(self, db, summaries, live_intel, alert_id, stored) -> None:
+        if db is None:
+            return
+        try:
+            from app.services.ioc_store import mark_reused, remember
+            await remember(db, summaries, live_intel, alert_id, skip_keys=set(stored))
+            await mark_reused(db, list(stored))
+        except Exception as e:
+            print(f"[Agent Investigator] Could not store flagged indicators: {e}")
+
+    async def run(self, alert_id: str, observables: Dict[str, Any], raw_data: Dict[str, Any], db=None,
+                  source_system: Optional[str] = None, siem_force: bool = False) -> Dict[str, Any]:
         """Main entry point for Agent 2."""
         try:
             await self._emit_log(alert_id, "[Agent 2] Production Pipeline Initiated")
+
+            # The SIEM investigation runs alongside the steps below (both mostly wait on the network)
+            siem_task = asyncio.create_task(self._siem_investigation(alert_id, observables, raw_data, source_system, siem_force))
 
             # 1. Internal Context (Frequency/Anomaly)
             internal_context = await self._check_internal_context(alert_id, observables, raw_data, db)
@@ -82,15 +172,37 @@ class AgentInvestigator:
             await self._emit_log(alert_id, "[Sanitizer] Scrubbing indicators...")
             sanitized = self._sanitize_observables(observables)
 
-            # 3. Query External Sources (Router + Cache + Semaphore)
+            # 3. Which indicators are worth a lookup (built-in rule, then the AI), and which were already
+            #    flagged in an earlier scan (their stored answers are reused, not asked again)
+            to_check, ioc_triage, triage_notes = await self._choose_lookups(alert_id, sanitized, observables, raw_data)
+            stored = await self._stored_flags(db, to_check)
+            from app.services.ioc_store import key_of
+            live = [c for c in to_check if key_of(c["ioc"], c["type"]) not in stored]
+
+            # 4. Query External Sources (Router + Cache + Semaphore)
             # Safely extract Agent ID for routing (handle both string and dict formats)
             agent_val = raw_data.get('agent', {})
             agent_id = agent_val.get('id', '000') if isinstance(agent_val, dict) else '000'
-            await self._emit_log(alert_id, f"[Router] Dispatching {len(sanitized)} tasks...")
-            external_intel = await self._query_external_sources(sanitized, alert_id, agent_id)
+            await self._emit_log(alert_id, f"[Router] Dispatching {len(live)} tasks..."
+                                 + (f" ({len(stored)} flagged indicators reused from earlier scans)" if stored else ""))
+            live_intel = await self._query_external_sources(live, alert_id, agent_id) if live else []
+            external_intel = live_intel + self._reused_records(stored)
 
-            # 4. IOC Cross-Alert Fingerprinting (Redis TTL keys, tooltip-only)
+            # 5. IOC Cross-Alert Fingerprinting (Redis TTL keys, tooltip-only)
             ioc_fingerprint = await self._fingerprint_iocs(sanitized, alert_id, raw_data, external_intel)
+
+            siem = await siem_task
+
+            # 6. Threat intel summary: one weighed line per indicator (app/services/threat_intel.py); flagged
+            #    indicators from this lookup are kept for later scans (app/services/ioc_store.py)
+            try:
+                from app.services.threat_intel import summarize
+                threat_intel = summarize(external_intel)
+                self._mark_stored(threat_intel, stored, ioc_triage)
+                await self._remember_flags(db, threat_intel, live_intel, alert_id, stored)
+            except Exception as e:
+                print(f"[Agent Investigator] Threat intel summary failed: {e}")
+                threat_intel = []
 
             return {
                 "source": internal_context.get("source"),
@@ -108,6 +220,10 @@ class AgentInvestigator:
                 "external_intel": external_intel,
                 "sanitized_observables": sanitized,
                 "ioc_fingerprint": ioc_fingerprint,
+                "threat_intel": threat_intel,
+                "ioc_triage": ioc_triage,
+                "ioc_triage_notes": triage_notes,
+                "siem": siem,
                 "pipeline_version": "2.0.0-PROD"
             }
         except Exception as e:
@@ -423,7 +539,9 @@ class AgentInvestigator:
                     "confidence": "high" if score > 75 else "medium",
                     "category_tags": [data.get("usageType")] if data.get("usageType") else [],
                     "tactical_summary": f"Abuse confidence: {score}%. Reports: {data.get('totalReports')}",
-                    "reference_link": f"https://www.abuseipdb.com/check/{ioc}"
+                    "reference_link": f"https://www.abuseipdb.com/check/{ioc}",
+                    "last_reported": data.get("lastReportedAt"),
+                    "reports": data.get("totalReports"),
                 })
 
             elif tool == "VirusTotal":
@@ -439,9 +557,15 @@ class AgentInvestigator:
                     import base64
                     vt_ref_id = base64.urlsafe_b64encode(ioc.encode()).decode().strip("=")
                 
+                last_analysis = attrs.get("last_analysis_date")
                 refined.update({
                     "risk_score": risk_score,
                     "verdict": "malicious" if malicious > 0 else "safe",
+                    # Engine counts and the analysis date, for the Threat intel summary (1 engine of 90 is weak)
+                    "engines_malicious": malicious,
+                    "engines_total": total,
+                    "last_reported": (datetime.fromtimestamp(last_analysis, tz=timezone.utc).isoformat()
+                                      if isinstance(last_analysis, (int, float)) else None),
                     "category_tags": attrs.get("tags", [])[:5],
                     "tactical_summary": f"Detections: {malicious}/{total}. Community Score: {attrs.get('reputation')}. Result: {'Malicious' if malicious > 0 else 'Clean'}",
                     "reference_link": f"https://www.virustotal.com/gui/{'url' if len(vt_ref_id) > 64 or ioc.startswith('http') else 'search'}/{vt_ref_id}"
@@ -462,7 +586,10 @@ class AgentInvestigator:
             elif tool == "AlienVault OTX":
                 pulses = body.get("pulse_info", {}).get("pulses", [])
                 p_count = len(pulses)
+                modified = [str(p.get("modified") or p.get("created") or "") for p in pulses if p.get("modified") or p.get("created")]
                 refined.update({
+                    "pulses": p_count,
+                    "last_reported": max(modified) if modified else None,
                     "risk_score": min(p_count * 10, 100),
                     "verdict": "malicious" if p_count > 5 else ("suspicious" if p_count > 0 else "safe"),
                     "category_tags": list(set([t for p in pulses for t in p.get("tags", [])]))[:5],
@@ -700,7 +827,8 @@ class AgentInvestigator:
                     "confidence": "high",
                     "category_tags": [page.get("country", ""), page.get("asnname", ""), page.get("server", "")],
                     "tactical_summary": self._generate_urlscan_summary(data),
-                    "reference_link": task.get("reportURL") or data.get("result"),
+                    # The result page, not its API address (search results only carry the API one)
+                    "reference_link": (task.get("reportURL") or str(data.get("result") or "")).replace("/api/v1/result/", "/result/") or None,
                     "screenshot": task.get("screenshotURL"), 
                     "scan_timestamp": self._get_time(),
                     "_refined": True
@@ -752,6 +880,9 @@ class AgentInvestigator:
                     "tactical_summary": summary,
                     "reference_link": body.get("link"),
                     "scan_timestamp": self._get_time(),
+                    # When GreyNoise last saw it (for the Threat intel summary's age of reports)
+                    "last_reported": body.get("last_seen"),
+                    "known_benign": bool(riot) or classification == "benign",
                     "_refined": True
                 }
             except Exception as e:
@@ -812,6 +943,7 @@ class AgentInvestigator:
                     "tactical_summary": f"ThreatFox: {result.get('threat_type')} ({result.get('malware_printable')}). Confidence: {confidence}",
                     "reference_link": result.get("reference"),
                     "scan_timestamp": self._get_time(),
+                    "last_reported": result.get("last_seen") or result.get("first_seen"),
                     "_refined": True
                 }
             except Exception as e:
@@ -1220,6 +1352,7 @@ class AgentInvestigator:
                         f"Reporter: {sample.get('reporter', 'Anonymous')}."
                     ),
                     "reference_link": f"https://bazaar.abuse.ch/sample/{ioc}/",
+                    "last_reported": sample.get("last_seen") or sample.get("first_seen"),
                     "scan_timestamp": self._get_time(), "_refined": True
                 }
             except Exception as e:

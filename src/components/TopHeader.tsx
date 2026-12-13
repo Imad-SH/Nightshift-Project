@@ -8,6 +8,7 @@ import { BRAND } from '../brand';
 import { soarInfo } from '../soar';
 import { TeamPresence, UserMenu } from './Presence';
 import { SectionHelp } from './SectionHelp';
+import { AskNightshift } from './AskNightshift';
 import type { AppTab } from '../types';
 
 export function cn(...inputs: (string | undefined | null | false)[]) {
@@ -124,6 +125,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ wazuhStatus, thehiveStatus
 
                 {/* RIGHT: User & Status */}
                 <div className="flex items-center gap-4">
+
+                    {/* ASK NIGHTSHIFT: questions answered from read-only searches (Ctrl+K) */}
+                    <AskNightshift />
 
                     {/* SHARED SESSIONS: who else is online */}
                     <TeamPresence />

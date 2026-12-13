@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Lock, Trash2, Users } from 'lucide-react';
 import { cn } from '../DashboardLayout';
 import { AiSection } from './AiSection';
@@ -15,6 +16,26 @@ import type { AiModel, AttackLookup, MatrixTactic, Person, RuleSet, RuleSetAcces
 const formatDate = (iso: string | null) => iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
 const ghost = 'h-9 px-3.5 rounded-[10px] border text-[13px] font-medium inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70 disabled:opacity-50';
+
+/**
+ * A square icon button of the header toolbar. Its short label shows right away on hover or keyboard
+ * focus (a native title waits and looks foreign); screen readers hear the label and the description.
+ */
+const ToolbarButton = ({ label, description, onClick, danger, disabled, popup, children }: {
+    label: string; description?: string; onClick: () => void; danger?: boolean; disabled?: boolean; popup?: boolean; children: ReactNode;
+}) => (
+    <button type="button" onClick={onClick} disabled={disabled} aria-haspopup={popup ? 'dialog' : undefined}
+        aria-label={description && description !== label ? `${label}. ${description}` : label}
+        className={cn('group/tb relative w-9 inline-flex items-center justify-center text-slate-300 transition-colors first:rounded-l-[9px] last:rounded-r-[9px]',
+            'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-300/70 disabled:opacity-50 disabled:cursor-not-allowed',
+            danger ? 'hover:bg-rose-500/[0.12] hover:text-rose-200' : 'hover:bg-cyan-500/[0.12] hover:text-cyan-100')}>
+        {children}
+        <span aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 top-full z-20 mt-2 -translate-x-1/2 translate-y-1 whitespace-nowrap rounded-md border border-cyan-500/25 bg-slate-950/95 px-2 py-1 text-[12px] font-medium text-slate-100 opacity-0 shadow-[0_8px_20px_rgba(0,0,0,0.45)] transition duration-150 group-hover/tb:translate-y-0 group-hover/tb:opacity-100 group-focus-visible/tb:translate-y-0 group-focus-visible/tb:opacity-100 motion-reduce:transition-none">
+            {label}
+        </span>
+    </button>
+);
 
 /** "Ahmed Mahmoud", "Ahmed Mahmoud and John Doe", "Ahmed Mahmoud and 2 others" */
 const names = (people: Person[]) => people.length <= 2 ? people.map(p => p.name).join(' and ')
@@ -129,18 +150,23 @@ export const RuleSetView = ({ set, matrix, lookup, model, busy, choiceMade, me, 
                         </div>
                     ) : (
                         <>
-                            {/* Share, then Delete: a pair of icon buttons in the same style */}
-                            <button type="button" onClick={() => setSharing(true)} aria-haspopup="dialog"
-                                aria-label={`${isOwner ? 'Share' : 'Who has access'}. ${accessText}`} title={isOwner ? 'Share' : 'Who has access'}
-                                className={`${ghost} px-2.5 border-slate-500/40 text-slate-300 hover:border-cyan-400/60 hover:bg-cyan-500/10 hover:text-white`}>
-                                <ShareIcon size={15} />
-                            </button>
-                            {isOwner && (
-                                <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} aria-label="Delete this rule set" title="Delete"
-                                    className={`${ghost} px-2.5 border-slate-500/40 text-slate-300 hover:border-rose-400/60 hover:text-rose-200`}>
-                                    <Trash2 size={15} />
-                                </button>
-                            )}
+                            {/* Share and Delete as one small toolbar: square icon buttons in a shared frame */}
+                            <div role="group" aria-label="Rule set actions"
+                                className="inline-flex items-stretch h-9 rounded-[10px] border border-slate-500/30 bg-slate-900/50 shadow-[0_1px_2px_rgba(0,0,0,0.35)]">
+                                <ToolbarButton label={isOwner ? 'Share' : 'Who has access'} description={accessText}
+                                    onClick={() => setSharing(true)} popup>
+                                    <ShareIcon size={16} />
+                                </ToolbarButton>
+                                {isOwner && (
+                                    <>
+                                        <span className="w-px my-2 bg-slate-500/30" aria-hidden="true" />
+                                        <ToolbarButton label="Delete" description="Delete this rule set" danger disabled={busy}
+                                            onClick={() => setConfirmDelete(true)}>
+                                            <Trash2 size={16} strokeWidth={2} />
+                                        </ToolbarButton>
+                                    </>
+                                )}
+                            </div>
                             <ExcelExportButton onExport={onExport} />
                         </>
                     )}

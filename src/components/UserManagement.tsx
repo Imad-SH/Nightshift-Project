@@ -7,6 +7,9 @@ import { useSocAuth } from '../contexts/AuthContext';
 import { createPortal } from 'react-dom';
 import { apiBase } from '../config';
 import { ROLE_HINTS, ROLE_LABELS, roleLabelOf } from '../roles';
+import { usePresence } from '../hooks/useSocket';
+import { lookLabel, shownStatus, type PresenceLook } from '../utils/presence';
+import { StatusIcon } from './Presence';
 
 function cn(...inputs: (string | undefined | null | false)[]) {
     return twMerge(clsx(inputs));
@@ -40,6 +43,11 @@ const GeometricMesh = () => {
 
 const UserPreviewPanel = ({ selectedUser }: { selectedUser: any }) => {
     const { token } = useSocAuth();
+    const people = usePresence();
+    const online = selectedUser?.username ? people.find(p => p.username === selectedUser.username) : undefined;
+    const presence: PresenceLook = online ? shownStatus(online) : 'offline';
+    const look = PRESENCE_LOOK[presence];
+    const presenceTitle = online?.message ? `${lookLabel(presence)}: “${online.message}”` : lookLabel(presence);
     const [auditLogs, setAuditLogs] = useState<any[]>([]);
     const [isLoadingLogs, setIsLoadingLogs] = useState(false);
 
@@ -85,26 +93,28 @@ const UserPreviewPanel = ({ selectedUser }: { selectedUser: any }) => {
             
             {/* Header / Avatar */}
             <div className="p-8 pb-6 text-center relative">
+                {/* The frame and its corner dot show the person's live status: what they picked in their
+                    menu, Away when inactive, Offline when not signed in */}
                 <div className="relative inline-block mb-6">
-                    {(() => {
-                        const rs = getRoleStyle(selectedUser.role || '');
-                        const initials = (selectedUser.name || '').split(' ').slice(0, 2).map((n: string) => n[0] || '').join('').toUpperCase() || '?';
-                        return (
-                            <>
-                                <div className="absolute inset-0 rounded-3xl blur-3xl animate-pulse" style={{ backgroundColor: rs.glow }} />
-                                <div className={cn("relative w-28 h-28 rounded-3xl bg-gradient-to-br from-slate-800 to-slate-950 border-2 flex items-center justify-center overflow-hidden shadow-[inset_0_2px_15px_rgba(0,0,0,0.8)]", rs.ring)}>
-                                    <span className="text-4xl font-black text-white tracking-tighter">{initials}</span>
-                                    <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent" />
-                                    <div className="absolute bottom-0 inset-x-0 h-1/3 bg-gradient-to-t from-black/30 to-transparent" />
-                                </div>
-                            </>
-                        );
-                    })()}
+                    <div className="absolute inset-0 rounded-3xl blur-2xl" style={{ backgroundColor: look.glow }} />
+                    <div style={{ borderColor: look.frame }}
+                        className="relative w-28 h-28 rounded-3xl bg-gradient-to-br from-slate-800 to-slate-950 border-2 flex items-center justify-center overflow-hidden shadow-[inset_0_2px_15px_rgba(0,0,0,0.8)] transition-colors duration-300">
+                        {/* The Nightshift user figure (the fedora from the logo); the name below says who it is */}
+                        <img src="/assets/user-avatar.png?v=2" alt="" width={96} height={96} draggable={false}
+                            className="w-24 h-24 mt-2 object-contain select-none" />
+                        <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent" />
+                        <div className="absolute bottom-0 inset-x-0 h-1/3 bg-gradient-to-t from-black/30 to-transparent" />
+                    </div>
+                    <StatusIcon status={presence} size={28} surface="#13222c" label={presenceTitle}
+                        className="absolute -bottom-[5px] -right-[5px]" />
                 </div>
                 <h2 className="text-2xl font-black text-white tracking-[0.1em] uppercase font-mono mb-2 premium-cyan-glow">{selectedUser.name}</h2>
-                <div className={cn("inline-flex items-center gap-2 px-4 py-1.5 rounded-xl border text-[10px] font-mono font-black tracking-[0.15em] uppercase", getRoleStyle(selectedUser.role || '').badge)}>
-                    <div className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
-                    {selectedUser.role}
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <RoleTag role={selectedUser.role || ''} />
+                    <span className={cn(TAG, 'h-6 px-2.5 text-[12px]')} title={presenceTitle}>
+                        <StatusIcon status={presence} size={13} />
+                        {lookLabel(presence)}
+                    </span>
                 </div>
             </div>
 
@@ -116,7 +126,7 @@ const UserPreviewPanel = ({ selectedUser }: { selectedUser: any }) => {
                 </div>
                 <div className="text-center">
                     <p className="text-slate-500 text-[9px] font-mono font-black uppercase tracking-[0.2em] mb-2">Account Status</p>
-                    <p className={cn("text-xs font-mono font-black uppercase tracking-widest", selectedUser.status === 'ACTIVE' ? "text-cyan-400 premium-cyan-glow" : "text-rose-400 premium-red-glow")}>{selectedUser.status}</p>
+                    <StatusBadge status={selectedUser.status} />
                 </div>
             </div>
 
@@ -160,33 +170,56 @@ const UserPreviewPanel = ({ selectedUser }: { selectedUser: any }) => {
     );
 };
 
-const getRoleStyle = (role: string) => {
-    // Administrator stands out: the only role with access to settings and users
-    if (role.includes('Administrator'))
-        return { badge: 'bg-amber-500/10 border-amber-400/40 text-amber-300', ring: 'border-amber-400/70', glow: 'rgba(251,191,36,0.35)', text: 'text-amber-300' };
-    if (role.includes('Manager'))
-        return { badge: 'bg-cyan-500/10 border-cyan-400/40 text-cyan-300', ring: 'border-cyan-400/70', glow: 'rgba(34,211,238,0.35)', text: 'text-cyan-300' };
-    if (role.includes('Developer'))
-        return { badge: 'bg-emerald-500/10 border-emerald-400/40 text-emerald-300', ring: 'border-emerald-400/70', glow: 'rgba(52,211,153,0.35)', text: 'text-emerald-300' };
-    if (role.includes('L3'))
-        return { badge: 'bg-violet-500/10 border-violet-400/40 text-violet-300', ring: 'border-violet-400/70', glow: 'rgba(167,139,250,0.35)', text: 'text-violet-300' };
-    if (role.includes('L2'))
-        return { badge: 'bg-blue-500/10 border-blue-400/40 text-blue-300', ring: 'border-blue-400/70', glow: 'rgba(96,165,250,0.35)', text: 'text-blue-300' };
-    return { badge: 'bg-cyan-500/10 border-cyan-400/40 text-cyan-300', ring: 'border-cyan-400/70', glow: 'rgba(34,211,238,0.35)', text: 'text-cyan-300' };
+/**
+ * The profile frame by live status, with Teams-style names: green available, red busy, yellow be right
+ * back or away, grey offline (chosen, or not signed in). Labels and dots are the top bar menu's ones.
+ */
+const PRESENCE_LOOK: Record<PresenceLook, { frame: string; glow: string }> = {
+    available: { frame: 'rgba(61,184,56,0.85)', glow: 'rgba(61,184,56,0.16)' },
+    incident: { frame: 'rgba(209,52,56,0.9)', glow: 'rgba(209,52,56,0.16)' },
+    break: { frame: 'rgba(234,163,0,0.85)', glow: 'rgba(234,163,0,0.14)' },
+    away: { frame: 'rgba(234,163,0,0.85)', glow: 'rgba(234,163,0,0.14)' },
+    // Chose "Offline", or not signed in: the same grey frame
+    off_shift: { frame: 'rgba(100,116,139,0.55)', glow: 'transparent' },
+    offline: { frame: 'rgba(100,116,139,0.55)', glow: 'transparent' },
 };
 
-const StatusBadge = ({ status }: { status: string }) => {
+/**
+ * A role's colour, used sparingly: the dot in its tag and the initials border.
+ * Administrator (the only role with the settings and users) is indigo from the logo; the
+ * other special roles get a hue each; analysts of every tier share a neutral one (the tier is in the name).
+ * Amber stays for AI suggestions to review, rose for alerts.
+ */
+const getRoleStyle = (role: string) => {
+    if (role.includes('Administrator'))
+        return { admin: true, dot: '#818CF8', avatar: 'border-indigo-400/45 text-indigo-100', text: 'text-indigo-300', badge: 'bg-slate-800/60 border-indigo-400/45 text-indigo-100' };
+    if (role.includes('Manager'))
+        return { admin: false, dot: '#2DD4BF', avatar: 'border-teal-400/45 text-teal-100', text: 'text-teal-300', badge: 'bg-slate-800/60 border-teal-400/45 text-teal-100' };
+    if (role.includes('Developer'))
+        return { admin: false, dot: '#38BDF8', avatar: 'border-sky-400/45 text-sky-100', text: 'text-sky-300', badge: 'bg-slate-800/60 border-sky-400/45 text-sky-100' };
+    return { admin: false, dot: '#94A3B8', avatar: 'border-slate-400/35 text-slate-100', text: 'text-slate-300', badge: 'bg-slate-800/60 border-slate-400/35 text-slate-100' };
+};
+
+/** One pill for every tag: neutral, sentence case; the colour is only in the small mark before the words. */
+const TAG = 'inline-flex items-center gap-1.5 rounded-full border border-slate-400/20 bg-slate-500/[0.10] font-medium text-slate-200 whitespace-nowrap';
+
+const RoleTag = ({ role, size = 'sm' }: { role: string; size?: 'sm' | 'md' }) => {
+    const rs = getRoleStyle(role);
+    return (
+        <span className={cn(TAG, size === 'sm' ? 'h-6 px-2.5 text-[12px]' : 'h-7 px-3 text-[13px]')}>
+            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: rs.dot }} aria-hidden="true" />
+            {role || 'No role'}
+        </span>
+    );
+};
+
+const StatusBadge = ({ status, size = 'sm' }: { status: string; size?: 'sm' | 'md' }) => {
     const isActive = status === 'ACTIVE';
     return (
-        <div className={cn(
-            "inline-flex items-center gap-2 px-3 py-1 rounded-lg border text-[10px] font-mono font-black tracking-[0.1em] transition-all",
-            isActive 
-                ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-400 shadow-[0_0_15px_rgba(34,211,238,0.1)]"
-                : "bg-rose-500/10 border-rose-500/30 text-rose-400 shadow-[0_0_15px_rgba(244,63,94,0.1)]"
-        )}>
-            <div className={cn("w-1.5 h-1.5 rounded-full", isActive ? "bg-cyan-400 animate-pulse shadow-[0_0_8px_#22d3ee]" : "bg-rose-400")} />
-            {status}
-        </div>
+        <span className={cn(TAG, size === 'sm' ? 'h-6 px-2.5 text-[12px]' : 'h-7 px-3 text-[13px]')}>
+            <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', isActive ? 'bg-emerald-400' : 'bg-rose-400')} aria-hidden="true" />
+            {isActive ? 'Active' : status === 'SUSPENDED' ? 'Suspended' : status.charAt(0) + status.slice(1).toLowerCase()}
+        </span>
     );
 };
 
@@ -859,6 +892,7 @@ export const UserManagement = () => {
 
                         return {
                             id: u.id || '',
+                            username: u.username || '',
                             displayId: (u.id || '').substring(0, 8).toUpperCase() || 'UNKNOWN',
                             name: userName,
                             email: u.email || '',
@@ -1323,8 +1357,8 @@ export const UserManagement = () => {
                                             {/* User */}
                                             <div className="flex items-center gap-3">
                                                 <div className={cn(
-                                                    "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold shrink-0 border",
-                                                    getRoleStyle(analyst.role).badge
+                                                    "w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-semibold shrink-0 border bg-slate-800/60",
+                                                    getRoleStyle(analyst.role).avatar
                                                 )}>
                                                     {analyst.name.split(' ').slice(0, 2).map((n: string) => n[0] || '').join('').toUpperCase()}
                                                 </div>
@@ -1336,12 +1370,7 @@ export const UserManagement = () => {
 
                                             {/* Role */}
                                             <div>
-                                                <span className={cn(
-                                                    "inline-flex items-center px-2 py-0.5 rounded-md border text-xs font-medium",
-                                                    getRoleStyle(analyst.role).badge
-                                                )}>
-                                                    {analyst.role}
-                                                </span>
+                                                <RoleTag role={analyst.role} />
                                             </div>
 
                                             {/* Status */}

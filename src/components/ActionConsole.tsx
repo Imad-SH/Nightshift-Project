@@ -288,12 +288,28 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
     const runIsSomeoneElses = !!scanRun && (scanRun.auto || !scanRun.by || scanRun.by !== myUsername);
     const [confirmStop, setConfirmStop] = React.useState(false);
     const [busyRun, setBusyRun] = React.useState<ScanRun | null>(null);
+    // The analysis was asked for with the SIEM investigation ("Investigate in the SIEM" in the alert panel):
+    // kept so the confirmation to restart a colleague's scan keeps it
+    const withSiem = React.useRef(false);
 
     // A different alert: forget a question asked about the previous one
     React.useEffect(() => {
         setConfirmStop(false);
         setBusyRun(null);
+        withSiem.current = false;
     }, [alert?.id]);
+
+    // "Investigate in the SIEM" from the alert panel: the same start as the button, with the SIEM search
+    React.useEffect(() => {
+        const onInvestigate = (e: Event) => {
+            const id = (e as CustomEvent).detail?.alert_id;
+            if (!alert?.id || id !== alert.id || isScanning || isStopping) return;
+            withSiem.current = true;
+            startScan(false);
+        };
+        window.addEventListener('nightshift:investigate-siem', onInvestigate);
+        return () => window.removeEventListener('nightshift:investigate-siem', onInvestigate);
+    });
 
     const handleInitiateScan = () => {
         if (!alert?.id) return;
@@ -302,6 +318,7 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
             else stopScan();
             return;
         }
+        withSiem.current = false;
         startScan(false);
     };
 
@@ -373,7 +390,7 @@ export const ActionConsole: React.FC<ActionConsoleProps> = ({ alert, isScanning 
             }));
         };
 
-        const request = { alert_id: alertId, alert_data: cleanAlert, force };
+        const request = { alert_id: alertId, alert_data: cleanAlert, force, ...(withSiem.current ? { siem: true } : {}) };
         if (!socket.connected) {
             // Offline: the request waits for the connection, as before
             socket.emit('initiate_scan', request);

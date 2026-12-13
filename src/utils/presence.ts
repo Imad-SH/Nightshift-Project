@@ -39,15 +39,22 @@ export const useMyUsername = (): string | undefined => {
     return (user as any)?.preferred_username;
 };
 
-/** Statuses an analyst can choose, then "away", shown when an available analyst is inactive */
+/**
+ * Statuses an analyst can choose, then "away", shown when an available analyst is inactive.
+ * Names and badge colours as in Microsoft Teams (the badges are StatusIcon in components/Presence.tsx).
+ */
 export type ShownStatus = PresenceStatus | 'away';
-export const STATUS_INFO: Record<ShownStatus, { label: string; hint: string; dot: string; text: string }> = {
-    available: { label: 'Available', hint: 'Ready to take alerts', dot: 'bg-emerald-400', text: 'text-emerald-300' },
-    incident: { label: 'On an incident', hint: "Working an incident: don't assign new alerts", dot: 'bg-rose-500', text: 'text-rose-300' },
-    break: { label: 'On a break', hint: 'Back soon', dot: 'bg-amber-400', text: 'text-amber-300' },
-    off_shift: { label: 'Off shift', hint: 'Not on duty', dot: 'bg-slate-500', text: 'text-slate-400' },
-    away: { label: 'Away', hint: 'Inactive for a while', dot: 'bg-amber-400', text: 'text-amber-300' },
+export const STATUS_INFO: Record<ShownStatus, { label: string; hint: string; color: string; text: string }> = {
+    available: { label: 'Available', hint: 'Ready to take alerts', color: '#3DB838', text: 'text-emerald-300' },
+    incident: { label: 'Busy', hint: "Don't assign new alerts", color: '#D13438', text: 'text-rose-300' },
+    break: { label: 'Be right back', hint: 'Away for a few minutes', color: '#EAA300', text: 'text-amber-300' },
+    off_shift: { label: 'Offline', hint: 'Off duty: colleagues see you as offline', color: '#999999', text: 'text-slate-400' },
+    away: { label: 'Away', hint: 'Inactive for a while', color: '#EAA300', text: 'text-amber-300' },
 };
+
+/** A status as shown on a profile: one of the above, or "offline" when the person is not signed in */
+export type PresenceLook = ShownStatus | 'offline';
+export const lookLabel = (s: PresenceLook) => (s === 'offline' ? 'Offline' : STATUS_INFO[s].label);
 export const CHOOSABLE: PresenceStatus[] = ['available', 'incident', 'break', 'off_shift'];
 
 export const shownStatus = (u: { status?: PresenceStatus; idle?: boolean }): ShownStatus => {

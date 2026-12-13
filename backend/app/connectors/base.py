@@ -134,6 +134,17 @@ class SiemConnector(Connector):
         # Push-only connectors have nothing to call; readiness is about the token
         return TestResult(True, "This source pushes alerts to Nightshift; there is no API to call.")
 
+    # ---- searching stored events (read-only; see connectors/siem/search.py) ----
+
+    def can_search(self, config: Dict[str, Any]) -> bool:
+        """Whether Nightshift can search this SIEM's stored events with the saved settings."""
+        return False
+
+    async def search(self, query: Any, config: Dict[str, Any]) -> Any:
+        """Run an EventQuery; returns a SearchResult or raises SearchError."""
+        from app.connectors.siem.search import SearchError
+        raise SearchError(f"{self.name} does not support searching its events from Nightshift.")
+
 
 CASE_OPEN = "open"
 CASE_CLOSED = "closed"

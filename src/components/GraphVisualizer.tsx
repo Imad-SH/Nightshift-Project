@@ -8,7 +8,8 @@ import { cn } from './DashboardLayout';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Info, Loader2, Link as LinkIcon, Undo2, ExternalLink, Server, Database, AlertTriangle, Maximize2, Minimize2 } from 'lucide-react';
 import type { Alert, SocketEvent, ScanRun } from '../types';
-import { AlertDetails } from './AlertDetails';
+import { AlertDetails, type OpenTabRequest } from './AlertDetails';
+import { INTEL_LOOK, type IntelSummary } from '../utils/threatIntel';
 import { Avatar, AvatarStack } from './Presence';
 import { namesText, runLabel, runTime, useAlertViewers, useMyUsername } from '../utils/presence';
 import { StandbyState } from './StandbyState';
@@ -460,6 +461,47 @@ const CyberNode = ({ data }: any) => {
                                             ) : data.label === 'Investigator' ? (
                                                 /* Agent 2 - Investigator */
                                                 <div className="flex flex-col gap-3 py-1">
+                                                    {/* Threat intel summary: each indicator weighed (the same lines the Judge reads) */}
+                                                    {Array.isArray(data.results.threat_intel) && data.results.threat_intel.length > 0 && (
+                                                        <div>
+                                                            <div className="text-cyan-600/80 uppercase font-bold text-[9px] mb-1 tracking-wider">Threat intel summary</div>
+                                                            <ul className="flex flex-col gap-1.5">
+                                                                {(data.results.threat_intel as IntelSummary[]).slice(0, 3).map(s => (
+                                                                    <li key={s.ioc} className="font-sans text-[11px] leading-snug text-slate-300">
+                                                                        <span className="font-mono text-slate-100">{s.ioc}</span>
+                                                                        <span className="inline-flex items-center gap-1 ml-1.5 text-slate-200">
+                                                                            <span aria-hidden="true" className={cn("w-1.5 h-1.5 rounded-full", (INTEL_LOOK[s.level] || INTEL_LOOK.unknown).dot)} />
+                                                                            {(INTEL_LOOK[s.level] || INTEL_LOOK.unknown).label}
+                                                                        </span>
+                                                                        <span className="block text-slate-400">{s.text}</span>
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+                                                    {/* What the SIEM investigation found; the full report is a tab of the alert panel */}
+                                                    {data.results.siem && (data.results.siem.status === 'complete' || data.results.siem.status === 'partial') && (() => {
+                                                        const s = data.results.siem;
+                                                        const up = (s.signals || []).filter((x: { direction?: string }) => x.direction === 'raises').length;
+                                                        const down = (s.signals || []).filter((x: { direction?: string }) => x.direction === 'lowers').length;
+                                                        const n = (s.searches || []).length;
+                                                        return (
+                                                            <div>
+                                                                <div className="text-cyan-600/80 uppercase font-bold text-[9px] mb-1 tracking-wider">SIEM investigation</div>
+                                                                <div className="font-sans text-[11.5px] leading-snug text-slate-200">
+                                                                    {n} {n === 1 ? 'search' : 'searches'} in {s.siem || 'the SIEM'}: {up || down
+                                                                        ? [up ? `${up} ${up === 1 ? 'finding raises' : 'findings raise'} concern` : '', down ? `${down} ${down === 1 ? 'lowers' : 'lower'} it` : ''].filter(Boolean).join(', ')
+                                                                        : 'nothing changes the picture'}.
+                                                                </div>
+                                                                <button
+                                                                    onClick={() => window.dispatchEvent(new CustomEvent('nightshift:open-siem'))}
+                                                                    className="mt-1.5 inline-flex items-center gap-1 font-sans text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 underline underline-offset-2 decoration-cyan-500/40"
+                                                                >
+                                                                    Open the investigation
+                                                                </button>
+                                                            </div>
+                                                        );
+                                                    })()}
                                                     <div>
                                                         <div className="text-cyan-600/80 uppercase font-bold text-[9px] mb-0.5 tracking-wider">CTI SOURCES QUERIED</div>
                                                         <div className="font-mono text-cyan-50 text-[10px] break-words flex flex-wrap gap-1">
@@ -1134,7 +1176,7 @@ export const GraphVisualizer = ({ selectedAlertId, maximized = false, onToggleMa
                 const tags = new Set<string>();
                 externalIntel.forEach((i: any) => { if (i.verdict === 'malicious' || i.risk_score > 50) (i.category_tags || []).forEach((t: string) => tags.add(t)); });
                 const iocFingerprint = Array.isArray(data.ioc_fingerprint) ? data.ioc_fingerprint : [];
-                res = { sources_queried: Array.from(new Set(externalIntel.map((i: any) => i.tool))).filter(Boolean), external_intel: externalIntel, critical_tags: Array.from(tags), status: "Complete", verdict: externalIntel.some((i: any) => i.verdict === 'malicious') ? "Malicious" : "Clean", source, rule_count: ruleCount, rule_on_host: ruleOnHost, burst_global: burstGlobal, burst_source: burstSource, is_burst: isBurst, cooc_distinct: coocDistinct, is_suspicious_cooc: isSuspiciousCooc, current_hour: currentHour, alert_time_utc: alertTimeUtc, hour_pct: hourPct, is_unusual_timing: isUnusualTiming, ioc_fingerprint: iocFingerprint };
+                res = { sources_queried: Array.from(new Set(externalIntel.map((i: any) => i.tool))).filter(Boolean), external_intel: externalIntel, critical_tags: Array.from(tags), status: "Complete", verdict: externalIntel.some((i: any) => i.verdict === 'malicious') ? "Malicious" : "Clean", source, rule_count: ruleCount, rule_on_host: ruleOnHost, burst_global: burstGlobal, burst_source: burstSource, is_burst: isBurst, cooc_distinct: coocDistinct, is_suspicious_cooc: isSuspiciousCooc, current_hour: currentHour, alert_time_utc: alertTimeUtc, hour_pct: hourPct, is_unusual_timing: isUnusualTiming, ioc_fingerprint: iocFingerprint, siem: data.siem || null, threat_intel: Array.isArray(data.threat_intel) ? data.threat_intel : null };
             }
             const idx = n.findIndex((item: any) => item.id === 'agent_investigator');
             if (idx === -1) n.push({ id: 'agent_investigator', type: 'cyberNode', position: { x: 400, y: 150 }, data: { label: 'Investigator', role: 'Agent 2', isActive: true, results: res || { status: "Working..." } } });
@@ -1488,6 +1530,18 @@ export const GraphVisualizer = ({ selectedAlertId, maximized = false, onToggleMa
         }
     }, [nodes, edges, selectedAlertId, saveGraphCache]);
 
+    // "Open the investigation" (Agent 2's tooltip): the alert panel, on its SIEM investigation tab
+    const [detailsTab, setDetailsTab] = useState<OpenTabRequest | null>(null);
+    useEffect(() => {
+        const open = () => {
+            if (!selectedAlertId) return;
+            setViewMode('details');
+            setDetailsTab(prev => ({ tab: 'siem', alertId: selectedAlertId, n: (prev?.n || 0) + 1 }));
+        };
+        window.addEventListener('nightshift:open-siem', open);
+        return () => window.removeEventListener('nightshift:open-siem', open);
+    }, [selectedAlertId]);
+
     // Event listener for tab switching from ActionConsole
     useEffect(() => {
         const handleSwitch = () => {
@@ -1781,7 +1835,7 @@ export const GraphVisualizer = ({ selectedAlertId, maximized = false, onToggleMa
                             transition={{ duration: 0.2 }}
                             className="h-full overflow-hidden"
                         >
-                            <AlertDetails alert={{ ...selectedAlert, ...currentEvent }} />
+                            <AlertDetails alert={{ ...selectedAlert, ...currentEvent }} openTab={detailsTab} />
                         </motion.div>
                     ) : (
                         <motion.div

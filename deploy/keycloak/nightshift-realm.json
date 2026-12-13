@@ -715,7 +715,8 @@
         "organization",
         "microprofile-jwt"
       ],
-      "rootUrl": "${NIGHTSHIFT_PUBLIC_URL}"
+      "rootUrl": "${NIGHTSHIFT_PUBLIC_URL}",
+      "baseUrl": "/"
     },
     {
       "id": "79c39c52-2b15-484b-896c-538b5ff79505",
