@@ -81,7 +81,7 @@ FIELD_SOURCES: Dict[str, Dict[str, str]] = {
               "logic": "the “logsource” and “detection” sections", "false_positives": "the “falsepositives” field",
               "severity": "the “level” field", "attack": "the “attack.” tags"},
     "Splunk ESCU": {"name": "the “name” field", "description": "the “description” field", "logic": "the “search” field",
-                    "false_positives": "the “known_false_positives” field", "attack": "the “mitre_attack_id” tags"},
+                    "false_positives": "the “known_false_positives” field", "attack": "the “mitre_attack_id” list"},
     "Splunk savedsearches.conf": {"name": "the stanza name", "description": "the “description” setting",
                                   "logic": "the “search” setting", "severity": "the “alert.severity” setting",
                                   "attack": "the MITRE annotations"},
@@ -421,11 +421,15 @@ def _yaml_rule(doc: Dict[str, Any]) -> Tuple[Optional[str], Optional[ParsedRule]
     if "query" in doc and ("relevantTechniques" in doc or "tactics" in doc):
         return "Microsoft Sentinel (YAML)", _sentinel_rule(doc)
     tags = doc.get("tags") if isinstance(doc.get("tags"), dict) else {}
-    if "search" in doc and ("mitre_attack_id" in tags or "name" in doc):
+    # Current ESCU files list the techniques at the top level; older ones nest them under "tags"
+    attack_ids = doc.get("mitre_attack_id") or tags.get("mitre_attack_id") or []
+    if isinstance(attack_ids, str):
+        attack_ids = [attack_ids]
+    if "search" in doc and ("mitre_attack_id" in doc or "mitre_attack_id" in tags or "name" in doc):
         return "Splunk ESCU", ParsedRule(
             rule_id=_text(doc.get("id")), name=_text(doc.get("name")), description=_clip(doc.get("description")),
             logic=_clip(doc.get("search")), false_positives=_clip(doc.get("known_false_positives")),
-            technique_ids=[str(t) for t in tags.get("mitre_attack_id") or []])
+            technique_ids=[str(t) for t in attack_ids])
     if any(norm(k) in NAME_KEYS for k in doc):
         rules = _generic_json([doc])
         return ("YAML", rules[0]) if rules else (None, None)

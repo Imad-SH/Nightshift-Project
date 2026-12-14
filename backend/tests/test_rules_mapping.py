@@ -216,6 +216,31 @@ action.correlationsearch.annotations = {"mitre_attack": ["T1003.001"], "analytic
     assert f.rules[0].technique_ids == ["T1003.001"] and "procdump.exe" in f.rules[0].logic
 
 
+def test_splunk_escu_yaml_reads_attack_ids_at_top_level_and_under_tags():
+    current = """name: Windows Credential Dumping
+id: 0a1b2c3d-0000-0000-0000-000000000001
+description: Detects LSASS access.
+search: '| tstats count from datamodel=Endpoint.Processes where Processes.process_name=procdump.exe'
+known_false_positives: Administrators debugging.
+analytic_story:
+    - Credential Dumping
+mitre_attack_id:
+    - T1003.001
+"""
+    older = """name: Brute Force Logons
+id: 0a1b2c3d-0000-0000-0000-000000000002
+search: '| tstats count from datamodel=Authentication'
+tags:
+  mitre_attack_id:
+  - T1110
+"""
+    [f] = parse("current.yml", current)
+    assert f.format == "Splunk ESCU" and f.rules[0].technique_ids == ["T1003.001"]
+    assert "procdump.exe" in f.rules[0].logic
+    [g] = parse("older.yml", older)
+    assert g.format == "Splunk ESCU" and g.rules[0].technique_ids == ["T1110"]
+
+
 def test_yaral_rules():
     text = '''rule ssh_brute_force {
   meta:
